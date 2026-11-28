@@ -1,0 +1,24 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import { Ledger } from '../packages/ledger.mjs';
+import { scheduleReports, monthEndFacts, persistReport } from '../packages/reports.mjs';
+test('one daily key, correct closed month, missed-day and AI-outage holds',async()=>{
+  const db=new PGlite();await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+  await db.query("INSERT INTO owners(id) VALUES('o')");const ledger=new Ledger(db);
+  await scheduleReports(ledger,'o','2026-11-28T02:59:00Z',{enabled:true});
+  assert.equal((await db.query('SELECT * FROM jobs')).rows.length,0);
+  await scheduleReports(ledger,'o','2026-11-28T03:00:00Z',{enabled:true});
+  await scheduleReports(ledger,'o','2026-11-28T03:01:00Z',{enabled:true});
+  assert.equal((await db.query('SELECT * FROM jobs')).rows.length,1);
+  const keys=await scheduleReports(ledger,'o','2026-12-01T17:00:00Z',{enabled:true});assert.deepEqual(keys,['month-end:2026-11']);
+  const f=monthEndFacts({date:'2026-12-01',budgetCents:100000,watermark:'2026-11-01T00:00Z',coverage:[],transactions:[{id:'nov',date:'2026-11-30',amountCents:5000,kind:'spending',category:'Groceries'},{id:'dec',date:'2026-12-01',amountCents:7000,kind:'spending'}]});
+  assert.equal(f.spentCents,5000);assert.equal(f.provisional,true);assert.deepEqual(f.transactionIds,['nov']);
+  const params={owner:'o',key:'daily:2026-11-27',facts:f,bubbles:['Synthetic'],now:'2026-11-28T03:00Z',jobDate:'2026-11-27',currentDate:'2026-11-27',aiAvailable:true};
+  assert.deepEqual(await persistReport(db,{...params,aiAvailable:false}),{held:'ai_unavailable'});
+  assert.deepEqual(await persistReport(db,{...params,currentDate:'2026-11-28'}),{held:'expired_daily'});
+  assert.equal((await persistReport(db,params)).saved,true);
+  assert.deepEqual(await persistReport(db,params),{duplicate:true});
+  assert.equal((await db.query('SELECT * FROM outbox')).rows.length,1);await db.close();
+});

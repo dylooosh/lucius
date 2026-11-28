@@ -1,0 +1,25 @@
+{
+  "name": "lucius",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "demo": "node apps/demo.mjs",
+    "start": "node apps/server.mjs",
+    "migrate": "node scripts/migrate.mjs"
+  },
+  "dependencies": {
+    "jose": "6.2.18",
+    "openai": "7.65.0",
+    "proper-lockfile": "4.1.2",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
+  },
+  "license": "MIT"
+}

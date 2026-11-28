@@ -1,0 +1,31 @@
+import { localDate } from './finance.mjs';
+export function reportKey(kind, instant) {
+  const date = localDate(instant);
+  return kind === 'daily' ? `daily:${date}` : `month-end:${date.slice(0,7)}`;
+}
+export function planEvents(transactions, { thresholdCents, enabled, expectedIds = [], acknowledgedIds = [] }) {
+  if (!enabled) return [];
+  return transactions.filter(tx => !tx.removed && !tx.pending && !tx.knownAtBaseline && tx.kind === 'spending' && tx.amountCents >= thresholdCents && !expectedIds.includes(tx.id) && !acknowledgedIds.includes(tx.id))
+    .map(tx=>({ key:`purchase:${tx.id}`, transactionId:tx.id, severity:'important', question:`Do you recognize this ${tx.amountCents} cent purchase?` }));
+}
+export function canDial({ consent, aiAvailable, quiet, allowQuietBypass, severity, questionState, callsToday, cap }) {
+  return Boolean(consent && aiAvailable && questionState === 'open' && callsToday < cap && (!quiet || (severity === 'critical' && allowQuietBypass)));
+}
+export function validateIntent(intent, context) {
+  if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
+  const keys = {
+    answer_question: ['type','questionId','answer'],
+    annotate_transaction: ['type','transactionId','purpose'],
+    defer_questions: ['type','questionIds','until'],
+    acknowledge_event: ['type','eventId'],
+    propose_budget: ['type','budgetCents','effectiveDate'],
+  }[intent.type];
+  if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
+  if (context.version !== context.expectedVersion) throw new Error('stale_version');
+  if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
+  if (intent.type === 'annotate_transaction' && (!context.transactionIds.includes(intent.transactionId) || typeof intent.purpose !== 'string' || !intent.purpose.trim() || intent.purpose.length>300)) throw new Error('invalid_transaction');
+  if (intent.type === 'acknowledge_event' && !context.eventIds.includes(intent.eventId)) throw new Error('invalid_event');
+  if (intent.type === 'propose_budget' && (!Number.isSafeInteger(intent.budgetCents) || intent.budgetCents<0 || !/^\d{4}-\d{2}-01$/.test(intent.effectiveDate || ''))) throw new Error('invalid_budget');
+  if (intent.type === 'defer_questions' && (!Array.isArray(intent.questionIds) || !intent.questionIds.length || intent.questionIds.some(id=>!context.questionIds.includes(id)) || !Number.isFinite(Date.parse(intent.until)))) throw new Error('invalid_deferral');
+  return intent;
+}

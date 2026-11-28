@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import { reconcile } from './finance.mjs';
+import { validateIntent } from './planning.mjs';
+const id = () => randomUUID();
+export class Ledger {
+  // db exposes query() and transaction(fn); PgDatabase supplies production SQL semantics.
+  constructor(db) { this.db = db; }
+  async sync(owner, item, source, observedAt) {
+    // Fetch outside the DB transaction, then compare original cursor under row lock.
+    const original = (await this.db.query('SELECT * FROM plaid_items WHERE owner_id=$1 AND id=$2',[owner,item])).rows[0];
+    if (!original) throw new Error('unknown_item');
+    let delta, cursor;
+    for (let restart=0; ; restart++) {
+      delta = { added:[], modified:[], removed:[] };
+      cursor = original.cursor;
+      let pages = 0;
+      try {
+        while (true) {
+          const page = await source.sync(item, cursor);
+          if (++pages > 1000) throw new Error('sync_page_cap');
+          delta.added.push(...page.added); delta.modified.push(...page.modified); delta.removed.push(...page.removed);
+          cursor = page.nextCursor;
+          if (!page.hasMore) break;
+        }
+        break;
+      } catch(error) {
+        // Adapter maps only Plaid's documented pagination mutation to this code.
+        if (error.code !== 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION' || restart>=2) throw error;
+      }
+    }
+    const providerUpdatedAt = await source.lastProviderUpdate(item);
+    return this.db.transaction(async tx => {
+      const current = (await tx.query('SELECT * FROM plaid_items WHERE owner_id=$1 AND id=$2 FOR UPDATE',[owner,item])).rows[0];
+      if (current.cursor !== original.cursor) throw new Error('concurrent_sync_retry');
+      const existing = (await tx.query('SELECT data FROM transactions WHERE owner_id=$1 AND item_id=$2',[owner,item])).rows.map(r=>r.data);
+      const staged = reconcile(existing,delta,{baseline:!current.initialized, observedAt});
+      const old = new Map(existing.map(t=>[t.id,JSON.stringify(t)]));
+      for (const row of staged) {
+        if (old.get(row.id) === JSON.stringify(row)) continue;
+        const saved = await tx.query(`INSERT INTO transactions(owner_id,item_id,id,data) VALUES($1,$2,$3,$4)
+          ON CONFLICT(owner_id,item_id,id) DO UPDATE SET data=excluded.data,revision=transactions.revision+1 RETURNING revision`,[owner,item,row.id,row]);
+        await tx.query('INSERT INTO transaction_versions VALUES($1,$2,$3,$4,$5,$6)',[owner,item,row.id,saved.rows[0].revision,row,observedAt]);
+      }
+      await tx.query('UPDATE plaid_items SET cursor=$3, initialized=true,ingested_at=$4,provider_updated_at=$5,error_class=NULL WHERE owner_id=$1 AND id=$2',[owner,item,cursor,observedAt,providerUpdatedAt]);
+      return staged;
+    });
+  }
+  async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent }) {
+    return this.db.transaction(async tx=>{
+      const ownerRow = (await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
+      if (!ownerRow) throw new Error('unknown_owner');
+      const inserted = await tx.query(`INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,$4,'inbound',$5) ON CONFLICT(owner_id,provider_key) DO NOTHING RETURNING id`,[owner,messageId,providerKey,channel,content]);
+      if (!inserted.rows.length) return {duplicate:true};
+      const questionIds = (await tx.query("SELECT id FROM questions WHERE owner_id=$1 AND state IN ('open','deferred')",[owner])).rows.map(r=>r.id);
+      const transactionIds = (await tx.query('SELECT id FROM transactions WHERE owner_id=$1',[owner])).rows.map(r=>r.id);
+      const eventIds = (await tx.query("SELECT id FROM events WHERE owner_id=$1 AND status='open'",[owner])).rows.map(r=>r.id);
+      validateIntent(intent,{version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds});
+      if (intent.type === 'answer_question') {
+        await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,intent.questionId,intent.answer]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
+      } else if (intent.type === 'defer_questions') {
+        for (const q of intent.questionIds) {
+          await tx.query("UPDATE questions SET state='deferred',due_at=$3 WHERE owner_id=$1 AND id=$2",[owner,q,intent.until]);
+          await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q]);
+        }
+      } else if (intent.type === 'annotate_transaction') {
+        const matches=(await tx.query('SELECT id FROM transactions WHERE owner_id=$1 AND id=$2',[owner,intent.transactionId])).rows;
+        if (matches.length!==1) throw new Error('ambiguous_transaction');
+        await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,intent.transactionId,intent.purpose,messageId,expectedVersion+1]);
+      } else if (intent.type === 'acknowledge_event') {
+        await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,intent.eventId]);
+        const qs = (await tx.query('SELECT id FROM questions WHERE owner_id=$1 AND event_id=$2',[owner,intent.eventId])).rows;
+        for (const q of qs) await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q.id]);
+      } else if (intent.type === 'propose_budget') {
+        // Proposal requires owner reauthentication/confirmation before activation.
+        await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
+      }
+      await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
+      await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
+      const outcome = {saved:true, version:expectedVersion+1, type:intent.type, requiresConfirmation:intent.type==='propose_budget'};
+      await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,$4,$5)",[owner,id(),`ack:${providerKey}`,channel,outcome]);
+      return outcome;
+    });
+  }
+  async enqueue(owner,key,kind,payload,dueAt,questionId=null) {
+    await this.db.query('INSERT INTO jobs(owner_id,id,key,kind,payload,due_at,question_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_id,key) DO NOTHING',[owner,id(),key,kind,payload,dueAt,questionId]);
+  }
+  async lease(now, leaseUntil) {
+    return this.db.transaction(async tx=>{
+      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 ORDER BY due_at FOR UPDATE SKIP LOCKED LIMIT 1`,[now]);
+      const job = result.rows[0];
+      if (!job) return null;
+      const token = id();
+      await tx.query("UPDATE jobs SET state='running',attempts=attempts+1,lease_until=$3,lease_token=$4 WHERE owner_id=$1 AND id=$2",[job.owner_id,job.id,leaseUntil,token]);
+      return {...job, lease_token:token};
+    });
+  }
+  async finish(job) {
+    await this.db.query("UPDATE jobs SET state='done' WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token]);
+  }
+}
+export class PgDatabase {
+  constructor(pool) { this.pool = pool; }
+  query(sql,args) { return this.pool.query(sql,args); }
+  async transaction(fn) {
+    const client = await this.pool.connect();
+    try { await client.query('BEGIN'); const result = await fn(client); await client.query('COMMIT'); return result; }
+    catch(error) { await client.query('ROLLBACK'); throw error; }
+    finally { client.release(); }
+  }
+}

@@ -1,0 +1,18 @@
+# Local development only. Not a cloud deployment or approved SIWC credential host.
+services:
+  postgres:
+    image: postgres:17.7
+    environment:
+      POSTGRES_DB: lucius
+      POSTGRES_USER: lucius
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique local database password}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - ledger:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lucius"]
+      interval: 10s
+      retries: 5
+volumes:
+  ledger:
