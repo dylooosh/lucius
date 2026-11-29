@@ -10,6 +10,8 @@ import{voiceOpening}from'../packages/voice-wording.mjs';
 process.umask(0o077);
 const cfg=await runtimeConfig();
 const audioCheck=process.argv.includes('--audio-check');
+const pathCheck=process.argv.includes('--audio-path-check');
+if(pathCheck&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
 const requestIndex=process.argv.indexOf('--requested-job'),requestedId=requestIndex<0?null:process.argv[requestIndex+1],requestLease=requestIndex<0?null:process.argv[requestIndex+2];
 if(!cfg.liveCalls&&!process.argv.includes('--approved-test')&&!(cfg.ownerRequestedCalls&&requestedId&&requestLease))throw Error('live_calls_disabled');
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
@@ -47,7 +49,7 @@ try{
  if(sip.callee!==cfg.sipCallee)throw Error('unexpected_voice_destination');
  if(audioCheck){feedbackQuestion={id:'voice-check:'+randomUUID(),text:'How do I sound now?'};await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3)",[owner.id,feedbackQuestion.id,feedbackQuestion.text]);}
  if(requestedId){const readiness=await planReply({db,owner,auth,message:'Check that conversation inference is available for an owner-requested phone call. Reply briefly without a question or state change.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls},conversationPhase:'wrap_up'});if(readiness.intent)throw Error('invalid_call_readiness');}
- let opening=requestedId?{reply:style.greeting+' '+style.detail,intent:null,questions:[]}:audioCheck?{reply:voiceOpening([feedbackQuestion]),intent:null,questions:[feedbackQuestion]}:await planReply({db,owner,auth,message:'Begin a brief voice check-in. Ask only the single highest-priority unresolved question. Do not list the allocation.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});
+ let opening=requestedId?{reply:style.greeting+' '+style.detail,intent:null,questions:[]}:pathCheck?{reply:'Audio path check',intent:null,questions:[]}:audioCheck?{reply:voiceOpening([feedbackQuestion]),intent:null,questions:[feedbackQuestion]}:await planReply({db,owner,auth,message:'Begin a brief voice check-in. Ask only the single highest-priority unresolved question. Do not list the allocation.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});
  if(opening.intent||opening.reply.length>700)throw Error('invalid_opening');
  opening.reply=requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});
  sessionId=randomUUID();await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_style',$3,$4)",[randomUUID(),owner.id,sessionId,style]);await db.query("INSERT INTO call_sessions(owner_id,id,state,question_ids) VALUES($1,$2,'preparing',$3)",[owner.id,sessionId,JSON.stringify(opening.questions.map(q=>q.id))]);
@@ -72,9 +74,19 @@ try{
    outcome.connected=true;
    console.log(JSON.stringify({voiceConnected:true,codec:event.codec||'unknown',codecClockRate:event.codecClockRate||null}));
    const current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
-   if(!audioCheck&&!requestedId&&Number(current.version)!==Number(owner.version)){owner=current;opening=await planReply({db,owner,auth,message:'Begin a brief voice check-in using the current open question only.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});if(opening.intent)throw Error('invalid_opening');opening.reply=requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});}
+   if(!audioCheck&&!pathCheck&&!requestedId&&Number(current.version)!==Number(owner.version)){owner=current;opening=await planReply({db,owner,auth,message:'Begin a brief voice check-in using the current open question only.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});if(opening.intent)throw Error('invalid_opening');opening.reply=requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});}
    if(requestedId)owner=current;
    await db.query("UPDATE call_sessions SET state='connected' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);
+   if(pathCheck){
+    const clip='Your budget is two thousand dollars. Is there anything else you want to talk through?';
+    await sayClosing("Hey, it's Lucius. This is an audio check using a sample sentence. Start on speaker.");
+    await sayClosing(clip);
+    await sayClosing("Now switch off speaker and hold the phone to your ear. I will repeat the same clip in five seconds.");
+    await new Promise(resolve=>setTimeout(resolve,5000));
+    await sayClosing(clip);
+    await sayClosing("That is the audio check. Thanks for helping me track this down. Talk soon.");
+    break;
+   }
    const outKey='voice:'+sessionId+':opening';await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'voice',$4)",[owner.id,randomUUID(),outKey,{bubbles:[opening.reply]}]);
    if((await deliver(outKey,true)).uncertain)break;
   }

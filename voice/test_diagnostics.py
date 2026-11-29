@@ -15,4 +15,12 @@ class DiagnosticsTest(unittest.TestCase):
         def ended(_):raise RuntimeError('ended')
         self.assertEqual(call_metrics(SimpleNamespace(getStreamStat=ended)),{})
 
+    def test_codec_caps_are_numeric_and_peer_metadata_is_never_exported(self):
+        codec=SimpleNamespace(info=SimpleNamespace(clockRate=48000,avgBps=0),setting=SimpleNamespace(encFmtp=[SimpleNamespace(name='maxplaybackrate',val='16000'),SimpleNamespace(name='peer',val='private'),SimpleNamespace(name='usedtx',val='not-a-number')]))
+        call=SimpleNamespace(getStreamInfo=lambda _:SimpleNamespace(audCodecParam=codec))
+        result=call_metrics(call)
+        self.assertEqual(result['encoderMaximumPlaybackRate'],16000)
+        self.assertEqual(result['codecSampleRate'],48000)
+        self.assertTrue(all(type(v) in (int,float) for v in result.values()))
+
 if __name__=='__main__':unittest.main()
