@@ -1,3 +1,4 @@
+import{cleanVoiceTemps}from'../packages/voice-temp.mjs';
 import{prepareDeliveryProbe}from'../packages/delivery-probe.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
 const config=await runtimeConfig();
@@ -10,6 +11,8 @@ const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/
 const chat=config.chatId;
 try{
  const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
+ let cleanupStatus='healthy';try{await cleanVoiceTemps('/var/lib/lucius/voice-tmp');}catch{cleanupStatus='error';}
+ await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});

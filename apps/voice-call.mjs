@@ -12,7 +12,7 @@ const audioCheck=process.argv.includes('--audio-check');
 const requestIndex=process.argv.indexOf('--requested-job'),requestedId=requestIndex<0?null:process.argv[requestIndex+1],requestLease=requestIndex<0?null:process.argv[requestIndex+2];
 if(!cfg.liveCalls&&!process.argv.includes('--approved-test')&&!(cfg.ownerRequestedCalls&&requestedId&&requestLease))throw Error('live_calls_disabled');
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
-let child,timer,requestMonitor,requestMonitorBusy=false,sessionId,owner,feedbackQuestion,tempDirectory,closed=false,recognitionRetried=false,turn=0,wrappingUp=false,detailPrompts=0,promptCount=0,style,lastAcknowledgement,outcome={connected:false};const pending=new Map(),events=[],readers=[],mediaDiagnostics=[];
+let child,timer,requestMonitor,requestMonitorBusy=false,sessionId,owner,feedbackQuestion,tempDirectory,closed=false,recognitionRetried=false,turn=0,wrappingUp=false,detailPrompts=0,promptCount=0,style,lastAcknowledgement,outcome={connected:false};const pending=new Map(),events=[],readers=[],mediaDiagnostics=[],modelTimings=[];
 function emit(event){const waiter=readers.shift();if(waiter)waiter(event);else events.push(event);}
 const next=()=>events.length?Promise.resolve(events.shift()):new Promise(resolve=>readers.push(resolve));
 function speak(text,listen=true){
@@ -118,7 +118,9 @@ try{
    else await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'voice',$4)",[owner.id,randomUUID(),'ack:'+providerKey,{bubbles:['Understood. Goodbye.']}]);
    await deliver('ack:'+providerKey,false);break;
   }
+  const planningStarted=Date.now();
   const plan=await planReply({db,owner,auth,message:event.text,channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls},conversationPhase:wrappingUp?'wrap_up':'normal'});
+  modelTimings.push({phase:wrappingUp?'concern':'routine',seconds:(Date.now()-planningStarted)/1000});
   if(plan.reply.length>700)throw Error('voice_reply_too_long');
   await commitReply({db,ledger,owner,messageId,key:'reply:'+providerKey,...plan,channel:'voice'});
   const keyToSend=plan.intent?'ack:'+providerKey:'reply:'+providerKey;
@@ -149,7 +151,7 @@ finally{
  if(tempDirectory)await rm(tempDirectory,{recursive:true,force:true});
  if(feedbackQuestion)await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state='open'",[owner.id,feedbackQuestion.id]);
  if(sessionId)await db.query("UPDATE call_sessions SET state='ended' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);
- if(sessionId&&mediaDiagnostics.length)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_media_diagnostics',$3,$4)",[randomUUID(),owner.id,sessionId,{turns:mediaDiagnostics}]);
+ if(sessionId&&mediaDiagnostics.length)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_media_diagnostics',$3,$4)",[randomUUID(),owner.id,sessionId,{turns:mediaDiagnostics,modelTimings}]);
  if(sessionId)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_call_outcome',$3,$4)",[randomUUID(),owner.id,sessionId,outcome]);
  await lock.query('SELECT pg_advisory_unlock(719343)');lock.release();await pool.end();
  console.log(JSON.stringify({voiceSessionEnded:true,receivedTurns:turn}));
