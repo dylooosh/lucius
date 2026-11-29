@@ -7,8 +7,8 @@ This repository contains code and synthetic tests, not an owner's private deploy
 | SIWC | Own-identity protocol adapter, nonce/PKCE/scope checks, encrypted refresh rotation and structured inference | Owner sign-in, current eligibility and one refresh-owning runtime |
 | Ledger | Atomic cursor commits, pending linkage, revisions/removals, exact cents, audited intents and consent-gated liability snapshots | Institution/account inventory, ambiguous classification, confirmed income and obligations; Liabilities requires separate product consent |
 | Text | Owner/chat filtering, two webhook formats, durable ingestion/reconciliation and outbox/history | Signature gateway setup, provider status callbacks, prolonged inactivity and device acceptance |
-| Conversation | Shared text/voice context, persisted answers, routine-rule revisions, deferred questions, named financial fact rendering | Broader adversarial and device acceptance, private budget activation UI |
-| Reports | Local calendar keys, previous-month windows, snapshot/outbox persistence | Pre-report sync orchestration, richer reconciliation/corrections, approved operational cutover |
+| Conversation | Shared text/voice context, persisted answers, routine-rule revisions, deferred questions, named financial fact rendering | Broader adversarial and device acceptance, budget-confirmation device workflow |
+| Reports | Local calendar keys, previous-month windows, pre-report bank checks, snapshot/outbox persistence | Richer reconciliation/corrections, approved operational cutover |
 | Voice | SIP bridge, pinned Ringback patches, Norman synthesis and energy endpointing | Deployment-specific two-way device tests, interruption/latency acceptance, escalation configuration |
 | Recovery | Authenticated hybrid encryption, owner-held private key and documented isolated restore | Regular off-host export, recovery ownership and deployment-specific restore verification |
 

@@ -1,4 +1,4 @@
-import { localDate } from './finance.mjs';
+import { localDate,monthWindow } from './finance.mjs';
 export function reportKey(kind, instant) {
   const date = localDate(instant);
   return kind === 'daily' ? `daily:${date}` : `month-end:${date.slice(0,7)}`;
@@ -34,5 +34,6 @@ export function validateIntent(intent, context) {
   if (intent.type === 'acknowledge_event' && !context.eventIds.includes(intent.eventId)) throw new Error('invalid_event');
   if (intent.type === 'propose_budget' && (!Number.isSafeInteger(intent.budgetCents) || intent.budgetCents<0 || !/^\d{4}-\d{2}-01$/.test(intent.effectiveDate || ''))) throw new Error('invalid_budget');
   if (intent.type === 'defer_questions' && (!Array.isArray(intent.questionIds) || !intent.questionIds.length || intent.questionIds.some(id=>!context.questionIds.includes(id)) || !Number.isFinite(Date.parse(intent.until)))) throw new Error('invalid_deferral');
+  if(intent.type==='propose_budget')monthWindow(intent.effectiveDate);
   return intent;
 }

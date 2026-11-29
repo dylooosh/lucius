@@ -15,6 +15,7 @@ try{
  if(job){
  if(!['daily','month-end','inbound_text'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
+ if(job.kind==='daily'&&job.payload.date!==localDate(new Date())){await ledger.finish(job);message=null;}
  if(job.kind==='inbound_text'){
  const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
  if(/^connect lucius$/i.test(message.trim())){await ledger.finish(job);message=null;}
@@ -24,6 +25,10 @@ try{
  }
  }
  if(message){
+ if(['daily','month-end'].includes(job.kind)){
+  try{await run('/usr/local/bin/node',['/opt/lucius/scripts/sync-bank.mjs'],{timeout:180000,maxBuffer:65536});}
+  catch{await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'plaid','error',now(),'pre_report_sync_incomplete') ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class='pre_report_sync_incomplete'",[owner.id]);}
+ }
  const {reply,intent,facts}=await planReply({db,owner,auth,message,reportDate:job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):undefined});
  if(job.kind==='inbound_text'){
  await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,intent});

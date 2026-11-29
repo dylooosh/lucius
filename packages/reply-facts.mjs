@@ -9,7 +9,7 @@ export function replyFacts({allocation,facts,liabilities=[]}) {
  }
 
  for(const [key,value] of Object.entries(allocation||{}))refs['allocation.'+key]=money(value);
- refs['budget']=money(facts.budgetCents);
+ if(facts.budgetApplicable!==false)refs['budget']=money(facts.budgetCents);
  if(facts.complete){
   refs.spending=money(facts.spentCents);refs.remaining=money(facts.remainingCents);
   refs.consumed=facts.consumedBps===null?'unknown':`${(facts.consumedBps/100).toFixed(1)}%`;

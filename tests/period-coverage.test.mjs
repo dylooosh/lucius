@@ -11,6 +11,8 @@ test('Classification completeness follows the report month, while an absent acco
  const options={db,owner,infer,message:'Review the month',reportDate:'2026-11-28'};
  let result=await planReply(options);assert.equal(result.facts.complete,true);assert.equal(result.facts.spentCents,4321);assert.equal(result.context.classification.unresolved,0);
  await db.query("DELETE FROM transactions WHERE id='current'");result=await planReply(options);assert.equal(result.facts.complete,true);assert.equal(result.facts.spentCents,0);
+ await db.query("UPDATE accounts SET coverage='{\"providerPresent\":false}'");result=await planReply(options);assert.equal(result.facts.complete,false);
+ await db.query("UPDATE accounts SET coverage='{}'");result=await planReply(options);assert.equal(result.facts.complete,true);
  await db.query('DELETE FROM accounts');result=await planReply(options);assert.equal(result.facts.complete,false);
  }finally{await db.close();}
 });

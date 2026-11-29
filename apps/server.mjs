@@ -1,3 +1,4 @@
+import {confirmBudget} from '../packages/budgets.mjs';
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
 import pg from 'pg';
@@ -9,6 +10,21 @@ const equal=(a,b)=>Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(
 http.createServer(async(req,res)=>{
   res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
   if (!equal(req.headers.authorization||'',`Bearer ${secret}`)) {res.writeHead(401);res.end('{"error":"unauthorized"}');return;}
+  if(req.method==='GET'&&req.url==='/budgets'){
+    try{const rows=await db.query('SELECT id,amount_cents,effective_date,confirmed,version FROM budget_versions ORDER BY effective_date DESC,version DESC');res.end(JSON.stringify({budgets:rows.rows}));}
+    catch{res.writeHead(503);res.end('{"error":"database_unavailable"}');}return;
+  }
+  const confirmation=/^\/budgets\/([a-zA-Z0-9-]{1,80})\/confirm$/.exec(req.url||'');
+  if(req.method==='POST'&&confirmation){
+    try{
+      let raw='';for await(const part of req){raw+=part;if(Buffer.byteLength(raw)>1024)throw Error('invalid_body');}
+      const body=JSON.parse(raw);if(Object.keys(body).some(k=>k!=='expectedVersion'))throw Error('invalid_body');
+      const owners=(await db.query('SELECT id FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');
+      const result=await confirmBudget(db,{owner:owners[0].id,id:confirmation[1],expectedVersion:body.expectedVersion});
+      res.end(JSON.stringify(result));
+    }catch(error){res.writeHead(error.message==='stale_version'?409:400);res.end(JSON.stringify({error:error.message==='stale_version'?'stale_version':'confirmation_rejected'}));}
+    return;
+  }
   if (req.method!=='GET' || req.url!=='/status') {res.writeHead(404);res.end('{"error":"not_available"}');return;}
   try {
     const counts=await db.query('SELECT state,count(*)::integer AS count FROM jobs GROUP BY state');

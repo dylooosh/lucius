@@ -1,3 +1,4 @@
+import{budgetForDate}from'./budgets.mjs';
 import{matchOwnedTransfers}from'./transfers.mjs';
 import{ensureQuestions}from'./questions.mjs';
 import{randomUUID}from'node:crypto';
@@ -17,10 +18,10 @@ export async function planReply({db,owner,auth,message,reportDate,channel='text'
  const items=(await db.query('SELECT * FROM plaid_items WHERE owner_id=$1',[owner.id])).rows;
  const cc=classificationCoverage(txs.filter(t=>t.date>=window.start&&t.date<window.end));
  const providerHealth=(await db.query("SELECT status FROM provider_health WHERE owner_id=$1 AND provider='plaid'",[owner.id])).rows[0];
- const coverage=items.map(i=>({initialized:i.initialized,error:i.error_class,ingestedAt:i.ingested_at,providerUpdatedAt:i.provider_updated_at,stale:!i.ingested_at||Date.now()-Date.parse(i.ingested_at)>12*3600000||!i.provider_updated_at||Date.now()-Date.parse(i.provider_updated_at)>48*3600000||!cc.complete||providerHealth?.status==='error'||owner.settings.accountCoverageConfirmed!==true||!accountRows.some(a=>a.item_id===i.id)}));
- const activeBudget=(await db.query('SELECT amount_cents,version FROM budget_versions WHERE owner_id=$1 AND confirmed AND effective_date<=$2::date ORDER BY effective_date DESC,version DESC LIMIT 1',[owner.id,date])).rows[0];
- const facts=snapshot({transactions:txs,budgetCents:activeBudget?Number(activeBudget.amount_cents):owner.settings.spendingBudgetCents,date,coverage,watermark:new Date(Date.now()-86400000).toISOString()});
- facts.budgetVersion=activeBudget?.version||null;facts.accountCoverageConfirmed=owner.settings.accountCoverageConfirmed===true;
+ const coverage=items.map(i=>({initialized:i.initialized,error:i.error_class,ingestedAt:i.ingested_at,providerUpdatedAt:i.provider_updated_at,stale:!i.ingested_at||Date.now()-Date.parse(i.ingested_at)>12*3600000||!i.provider_updated_at||Date.now()-Date.parse(i.provider_updated_at)>48*3600000||!cc.complete||providerHealth?.status==='error'||owner.settings.accountCoverageConfirmed!==true||!accountRows.some(a=>a.item_id===i.id)||accountRows.some(a=>a.item_id===i.id&&a.coverage.providerPresent===false)}));
+ const budget=await budgetForDate(db,owner,date);
+ const facts=snapshot({transactions:txs,budgetCents:budget.amountCents,date,coverage,watermark:new Date(Date.now()-86400000).toISOString()});
+ facts.budgetVersion=budget.version;facts.budgetApplicable=budget.applicable;facts.complete=facts.complete&&budget.applicable;facts.accountCoverageConfirmed=owner.settings.accountCoverageConfirmed===true;
  const rules=(await db.query('SELECT * FROM rules WHERE owner_id=$1',[owner.id])).rows;
  await ensureQuestions(db,owner.id,txs,{rules,now:reportDate?new Date(reportDate+'T20:00:00Z'):new Date()});
  const questions=(await db.query("SELECT id,text,state,answer FROM questions WHERE owner_id=$1 AND id NOT LIKE 'voice-check:%' AND (state='open' OR (state='deferred' AND due_at<=now())) ORDER BY CASE WHEN id='onboarding:account-coverage' THEN 0 WHEN id LIKE 'purpose:%' THEN 1 ELSE 2 END,id",[owner.id])).rows;
