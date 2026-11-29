@@ -1,5 +1,5 @@
 """Private line-based IPC. Never print credentials, transcripts, or SIP diagnostics."""
-import sys, json, os, glob
+import sys, json, os, glob, time
 
 def emit(event):
     print('LUCIUS:' + json.dumps(event), flush=True)
@@ -16,30 +16,45 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
         'VOICE_SIP_ID': 'sip:' + config['username'] + '@sip.linphone.org',
         'VOICE_SIP_USER': config['username'], 'VOICE_SIP_PASS': config['password'],
         'VOICE_SIP_CALLEE': config['callee'], 'VOICE_SIP_PROXY': 'sip:sip.linphone.org;transport=tls',
-        'VOICE_PUBLIC_IP': config['publicIp'], 'VOICE_TTS': 'piper',
+        'VOICE_PUBLIC_IP': config['publicIp'], 'VOICE_TTS': 'piper', 'VOICE_NORMAN_PROFILE': 'original',
         'VOICE_PIPER_BIN': root + '/venv/bin/piper',
         'VOICE_PIPER_MODEL': root + '/.piper-voices/en_US-norman-medium.onnx',
         'VOICE_NULL_AUDIO': '1', 'WHISPER_MODEL': root + '/.whisper-models/ggml-tiny.en.bin',
         'WHISPER_SERVER_MODEL': root + '/.whisper-models/ggml-tiny.en.bin',
         'VOICE_LOG_LEVEL': '0', 'VOICE_CONSOLE_LEVEL': '0',
         'VOICE_DISPLAY_NAME': 'Lucius',
+        'VOICE_END_SILENCE': '1.0',
+        'LUCIUS_AUDIO_CHECK': '1' if config.get('audioCheck') else '0',
         'PATH': root + '/.local/bin:' + root + '/venv/bin:' + env.get('PATH',''),
     })
     os.execve(sys.executable, [sys.executable, __file__], env)
 
 import voice_agent
 from lucius_diagnostics import call_metrics
+from lucius_tts import prewarm,synthesis_metrics
+from lucius_capture import capture_metrics
+from lucius_stt import recognition_metrics,reset_recognition_metrics
+_transcribe=voice_agent._transcribe_stream
+_stt_seconds=0
+def timed_transcribe(path):
+    global _stt_seconds
+    started=time.monotonic()
+    try:return _transcribe(path)
+    finally:_stt_seconds=round(time.monotonic()-started,4)
+voice_agent._transcribe_stream=timed_transcribe
 session = voice_agent.CallSession()
 phase='starting_media'
 try:
+    prewarm((["Hey, it's Lucius. How do I sound now?",'Thanks for checking that with me.'] if os.environ.get('LUCIUS_AUDIO_CHECK')=='1' else [])+["I didn't catch that, could you say it once more?","I couldn't make that out, so let's leave it there."])
     session.start_lib()
     phase='dialing'
     emit({'event':'dialing'})
     if not session.place_call(answer_timeout=60):
-        status=None
-        try:status=session.call.getInfo().lastStatusCode
+        status=getattr(session,'last_status',None)
+        try:
+            if status is None:status=session.call.getInfo().lastStatusCode
         except Exception:pass
-        emit({'event':'ended','reason':'unanswered','sipStatus':status,'phase':phase})
+        emit({'event':'ended','reason':'unanswered','sipStatus':status,'sipState':getattr(session,'last_state',None),'phase':phase})
     else:
         codec={}
         try:
@@ -56,12 +71,13 @@ try:
             if command['action'] != 'speak' or len(command.get('text','')) > 5000:
                 raise ValueError('invalid_command')
             if command.get('listen',False):
+                reset_recognition_metrics()
                 turn = session.speak_interruptible(command['text'],max_wait=15)
-                emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended')),'interrupted':bool(turn.get('interrupted')),'media':call_metrics(getattr(session,'call',None))})
-                emit({'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended'))})
+                emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended')),'interrupted':bool(turn.get('interrupted')),'media':call_metrics(getattr(session,'call',None)),'timing':{**synthesis_metrics(),**capture_metrics(),**recognition_metrics(),'sttSeconds':_stt_seconds}})
+                emit({'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended')),'recognitionStatus':recognition_metrics().get('status','silence')})
             else:
                 session.speak(command['text'])
-                emit({'event':'spoke','id':command['id'],'ended':session.disconnected,'interrupted':False,'media':call_metrics(getattr(session,'call',None))})
+                emit({'event':'spoke','id':command['id'],'ended':session.disconnected,'interrupted':False,'media':call_metrics(getattr(session,'call',None)),'timing':synthesis_metrics()})
         emit({'event':'ended','reason':'finished'})
 except Exception as error:
     emit({'event':'ended','reason':'voice_unavailable','errorType':type(error).__name__,'phase':phase})

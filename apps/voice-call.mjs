@@ -7,7 +7,7 @@ const cfg=await runtimeConfig();
 const audioCheck=process.argv.includes('--audio-check');
 if(!cfg.liveCalls&&!process.argv.includes('--approved-test'))throw Error('live_calls_disabled');
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
-let child,timer,sessionId,owner,feedbackQuestion,tempDirectory,closed=false,turn=0,outcome={connected:false};const pending=new Map(),events=[],readers=[],mediaDiagnostics=[];
+let child,timer,sessionId,owner,feedbackQuestion,tempDirectory,closed=false,recognitionRetried=false,turn=0,outcome={connected:false};const pending=new Map(),events=[],readers=[],mediaDiagnostics=[];
 function emit(event){const waiter=readers.shift();if(waiter)waiter(event);else events.push(event);}
 const next=()=>events.length?Promise.resolve(events.shift()):new Promise(resolve=>readers.push(resolve));
 function speak(text,listen=true){
@@ -25,6 +25,7 @@ try{
  if(!(await lock.query('SELECT pg_try_advisory_lock(719343) AS locked')).rows[0].locked)throw Error('call_busy');
  owner=(await db.query('SELECT * FROM owners')).rows[0];if(!owner)throw Error('owner_configuration');
  if(owner.settings.callsOptOut&&!process.argv.includes('--approved-test'))throw Error('calls_opted_out');
+ const speechHealth=await fetch('http://127.0.0.1:8642/health',{signal:AbortSignal.timeout(1500)});if(!speechHealth.ok)throw Error('recognition_unavailable_before_dial');
  await recoverInterruptedSends(db,{channels:['voice']});
  const key=await readFile('/etc/lucius/credential.key'),auth=new EncryptedCredentialStore('/var/lib/lucius/auth',key);
  const sipStore=new EncryptedCredentialStore('/var/lib/lucius/sip-auth',key),sip=await sipStore.withLock(()=>sipStore.read());
@@ -40,14 +41,14 @@ try{
  timer=setTimeout(()=>{try{process.kill(-child.pid,'SIGTERM');}catch{}},240000);
  createInterface({input:child.stdout}).on('line',line=>{
   if(!line.startsWith('LUCIUS:')||line.length>25000)return;
-  try{const event=JSON.parse(line.slice(7));if(event.event==='spoke'){mediaDiagnostics.push({interrupted:event.interrupted===true,media:event.media||{}});pending.get(event.id)?.resolve(event);pending.delete(event.id);}else emit(event);}catch{}
+  try{const event=JSON.parse(line.slice(7));if(event.event==='spoke'){mediaDiagnostics.push({interrupted:event.interrupted===true,media:event.media||{},timing:event.timing||{}});pending.get(event.id)?.resolve(event);pending.delete(event.id);}else emit(event);}catch{}
  });
  child.on('error',()=>emit({event:'ended',reason:'voice_unavailable'}));
  child.on('exit',()=>{closed=true;for(const p of pending.values())p.reject(Error('call_ended'));pending.clear();emit({event:'ended',reason:'disconnected'});});
- child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp})+'\n');
+ child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck})+'\n');
  for(;;){
   const event=await next();if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
-  if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
+  if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
   if(event.event==='connected'){
    outcome.connected=true;
    console.log(JSON.stringify({voiceConnected:true,codec:event.codec||'unknown',codecClockRate:event.codecClockRate||null}));
@@ -58,16 +59,27 @@ try{
    if((await deliver(outKey,true)).uncertain)break;
   }
   if(event.event!=='heard')continue;
-  if(event.ended||!event.text?.trim())break;
+  if(event.ended)break;
+  if(!event.text?.trim()){
+   if(['uncertain','unavailable'].includes(event.recognitionStatus)){
+    const repeat=!recognitionRetried;recognitionRetried=true;
+    const key='voice:'+sessionId+':recognition-'+(repeat?'retry':'held');
+    const text=repeat?"I didn't catch that, could you say it once more?":"I couldn't make that out, so let's leave it there.";
+    await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'voice',$4) ON CONFLICT DO NOTHING",[owner.id,randomUUID(),key,{bubbles:[text]}]);
+    if((await deliver(key,repeat)).uncertain||!repeat)break;
+    continue;
+   }
+   break;
+  }
   turn++;const messageId=randomUUID(),providerKey='voice:'+sessionId+':'+turn;
   await db.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,'voice','inbound',$4)",[owner.id,messageId,providerKey,event.text.slice(0,2000)]);
   owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
-  if(audioCheck){
-   await ledger.applyStoredIntent({owner:owner.id,messageId,expectedVersion:Number(owner.version),intent:{type:'answer_question',questionId:feedbackQuestion.id,answer:event.text.slice(0,2000)},ackPayload:{bubbles:['All right. Thank you.']}});
-   await deliver('ack:'+providerKey,false);break;
-  }
   if(/\b(?:stop calling|do not call|don['’]t call|no more calls)\b/i.test(event.text)){
    await ledger.applyStoredIntent({owner:owner.id,messageId,expectedVersion:Number(owner.version),intent:{type:'stop_calls'},ackPayload:{bubbles:['Calls are off. Goodbye.']}});
+   await deliver('ack:'+providerKey,false);break;
+  }
+  if(audioCheck){
+   await ledger.applyStoredIntent({owner:owner.id,messageId,expectedVersion:Number(owner.version),intent:{type:'answer_question',questionId:feedbackQuestion.id,answer:event.text.slice(0,2000)},ackPayload:{bubbles:['Thanks for checking that with me.']}});
    await deliver('ack:'+providerKey,false);break;
   }
   const busy=/\b(?:busy|not now|later|stop|hang up|goodbye)\b/i.test(event.text);
@@ -86,7 +98,7 @@ try{
  }
 }catch(error){console.log(JSON.stringify({voiceHeld:true,error:error.code||'conversation_unavailable'}));process.exitCode=1;}
 finally{
- if(child&&!closed){child.stdin.end(JSON.stringify({action:'end'})+'\n');await new Promise(resolve=>{child.once('exit',resolve);setTimeout(()=>{try{process.kill(-child.pid,'SIGTERM');}catch{}resolve();},5000).unref();});}
+ if(child&&!closed){if(outcome.connected)await new Promise(resolve=>setTimeout(resolve,800));child.stdin.end(JSON.stringify({action:'end'})+'\n');await new Promise(resolve=>{child.once('exit',resolve);setTimeout(()=>{try{process.kill(-child.pid,'SIGTERM');}catch{}resolve();},5000).unref();});}
  clearTimeout(timer);
  if(tempDirectory)await rm(tempDirectory,{recursive:true,force:true});
  if(feedbackQuestion)await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state='open'",[owner.id,feedbackQuestion.id]);

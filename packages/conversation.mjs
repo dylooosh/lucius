@@ -36,7 +36,9 @@ if(channel==='voice')validateVoiceWording(reply);
 return {reply,intent,facts,questions,context};
 }
 export async function commitReply({db,ledger,owner,messageId,key,reply,intent,channel='text'}){
- if(intent)return ledger.applyStoredIntent({owner:owner.id,messageId,expectedVersion:Number(owner.version),intent,ackPayload:{bubbles:[committedAcknowledgement(intent,{channel}),reply]}});
+ // The generated reply uses facts from before this mutation. Deliver only the
+ // committed acknowledgement; a later reply must read the updated ledger.
+ if(intent)return ledger.applyStoredIntent({owner:owner.id,messageId,expectedVersion:Number(owner.version),intent,ackPayload:{bubbles:[committedAcknowledgement(intent,{channel})]}});
  return db.transaction(async tx=>{
   const current=(await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[owner.id])).rows[0];
   if(Number(current.version)!==Number(owner.version))throw Error('stale_version');

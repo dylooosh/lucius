@@ -68,7 +68,7 @@ export function snapshot({ transactions, budgetCents, date, coverage, watermark 
     watermark };
 }
 export function renderDaily(facts, questions = []) {
-  const bubbles = [`${facts.complete ? '' : 'Coverage is incomplete. '}${money(facts.spentCents)} posted spending against ${money(facts.budgetCents)}; ${money(facts.remainingCents)} remaining. ${facts.consumedBps === null ? 'No positive budget is set.' : `${(facts.consumedBps/100).toFixed(1)}% consumed; ${(facts.elapsedBps/100).toFixed(1)}% of the calendar month elapsed.`}`];
+  const bubbles = [facts.complete ? `${money(facts.spentCents)} posted spending against ${money(facts.budgetCents)}; ${money(facts.remainingCents)} remaining. ${facts.consumedBps === null ? 'No positive budget is set.' : `${(facts.consumedBps/100).toFixed(1)}% consumed; ${(facts.elapsedBps/100).toFixed(1)}% of the calendar month elapsed.`}` : `Reconciliation is incomplete. Known posted spending subtotal: ${money(facts.spentCents)}. A reliable total and remaining budget are unavailable.`];
   if (facts.complete && facts.newPurchases.length === 0) bubbles.push(`No new purchases discovered since ${facts.watermark}.`);
   bubbles.push(questions.length ? questions.map(q=>q.text).join('\n') : 'No questions today.');
   return bubbles;

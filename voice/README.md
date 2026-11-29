@@ -15,3 +15,7 @@ Selected speech model: `en_US-norman-medium`, 22,050 Hz. The upstream [model car
 Audio preferences put available Opus and G.722 ahead of legacy codecs without removing compatible fallbacks. Norman is played at its native sample rate; the conference bridge retains the proven 16 kHz speech-capture path and uses its highest-quality resampler. Each device test must record the actually negotiated codec; configuration alone does not prove what the phone used.
 
 Call diagnostics retain numeric packet-loss, jitter and interruption counters only. Opus uses an expected-loss hint and negotiated FEC/PLC, fixed 20 ms mono frames, continuous transmission and modest receive buffering. These are resilience settings, not evidence that a real phone path is loss-free or accepted by the owner.
+
+The dedicated Whisper service owns recognition. Voice requests disable temperature retries and token timestamps, use bounded short-utterance context, and never launch a competing CLI decoder. Uncertain recognition gets one repeat prompt; it does not silently become a financial answer. Confidence scores do not verify a date or amount. Structured income/obligation confirmation remains an onboarding gate.
+
+Piper keeps a small in-memory audio cache per call, runs one inference thread without idle spinning, and prewarms common test/clarification phrases before dialing. The caller leaves a final playback drain before hang-up. Temporary speech files are restricted to a private call directory and removed on normal cleanup. No owner voice recording is included in the repository.

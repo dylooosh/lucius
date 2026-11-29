@@ -22,6 +22,7 @@ export function monthEndFacts(input) {
   return {...facts,provisional:!facts.complete,rankedCategories};
 }
 export function renderMonthEnd(facts) {
+  if(facts.provisional)return [`${facts.window.start.slice(0,7)} provisional review: known posted spending subtotal ${money(facts.spentCents)}. Reconciliation is incomplete; final spending and budget performance are unavailable.`];
   return [`${facts.window.start.slice(0,7)} ${facts.provisional?'provisional':'closed'}: ${money(facts.spentCents)} posted spending against ${money(facts.budgetCents)}. ${money(Math.abs(facts.remainingCents))} ${facts.remainingCents<0?'over':'under'} budget.`,...facts.rankedCategories.slice(0,3).map(([name,amount])=>`${name}: ${money(amount)}.`)];
 }
 export async function persistReport(db, {owner,key,facts,bubbles,now,currentDate,jobDate,aiAvailable}) {
