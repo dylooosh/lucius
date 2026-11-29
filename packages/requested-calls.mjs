@@ -47,3 +47,9 @@ export async function claimRequestedCall(db,{owner,job,now=new Date().toISOStrin
   return eligibility;
  });
 }
+
+export async function renewActiveRequestedCall(db,{owner,jobId,leaseToken,now=new Date().toISOString()}){
+ const until=new Date(Date.parse(now)+90000).toISOString();
+ const result=await db.query("UPDATE jobs SET lease_until=$4 WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND kind='requested_call' AND state='running' AND payload->>'dispatchStartedAt' IS NOT NULL RETURNING id",[owner,jobId,leaseToken,until]);
+ return result.rows.length===1;
+}

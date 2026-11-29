@@ -56,8 +56,8 @@ def terminate_call(signum,frame):
 signal.signal(signal.SIGTERM,terminate_call)
 try:
     warmup=json.loads(os.environ.get('LUCIUS_VOICE_WARMUP','[]'))
-    if not isinstance(warmup,list) or any(not isinstance(t,str) or len(t)>200 for t in warmup):raise ValueError('invalid_voice_warmup')
-    prewarm((["Hey, it's Lucius. How do I sound now?",'Thanks for checking that with me.'] if os.environ.get('LUCIUS_AUDIO_CHECK')=='1' else warmup)+["I didn't catch that, could you say it once more?","I couldn't make that out, so let's leave it there."])
+    if not isinstance(warmup,list) or any(not isinstance(t,str) or len(t)>2000 for t in warmup):raise ValueError('invalid_voice_warmup')
+    prewarm(["Hey, it's Lucius. How do I sound now?",'Thanks for checking that with me.'] if os.environ.get('LUCIUS_AUDIO_CHECK')=='1' else warmup)
     session.start_lib()
     phase='dialing'
     emit({'event':'dialing'})
@@ -80,6 +80,11 @@ try:
             command = json.loads(line)
             if command['action'] == 'end' or not session.connected:
                 break
+            if command['action'] == 'listen':
+                reset_recognition_metrics()
+                text=session.listen(max_sec=15)
+                emit({'event':'heard','text':text,'ended':session.disconnected,'recognitionStatus':recognition_metrics().get('status','silence')})
+                continue
             if command['action'] != 'speak' or len(command.get('text','')) > 5000:
                 raise ValueError('invalid_command')
             if command.get('listen',False):

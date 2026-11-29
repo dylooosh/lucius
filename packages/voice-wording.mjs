@@ -3,7 +3,7 @@ export function voiceOpening(questions,{greeting="Hey, it's Lucius."}={}){
  if(!question)throw Error('no_open_question');
  return greeting+' '+question.text.replace(/\bLucius\b/g,'me');
 }
-export function validateVoiceWording(reply){
- if(reply.length>700||/\bLucius(?:['’]s)?\b/i.test(reply))throw Error('invalid_voice_wording');
+export function validateVoiceWording(reply,{opening=false}={}){
+ if(reply.length>2000||(!opening&&/\bLucius(?:['’]s)?\b/i.test(reply)))throw Error('invalid_voice_wording');
  return reply;
 }

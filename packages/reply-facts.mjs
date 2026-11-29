@@ -21,13 +21,13 @@ export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  }
  return refs;
 }
-export function renderReply(template,refs,{intent=null}={}){
+export function renderReply(template,refs,{intent=null,allowConversationQuestions=false}={}){
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
  if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(template))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
- if(questions.length>1||template.replace(/\{\{[^{}]+\}\}/g,'').includes('?'))throw Error('untracked_question');
+ if(questions.length>1||(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?')))throw Error('untracked_question');
  const rendered=template.replace(/\{\{([^{}]+)\}\}/g,(_,key)=>{
   if(!Object.hasOwn(refs,key))throw Error('unknown_fact_reference');return refs[key];
  });

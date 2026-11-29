@@ -91,14 +91,15 @@ export async function accessToken(store,{request=fetch,keySet=keys,now=Date.now(
     return saved.credentials.access_token;
   });
 }
-export async function generate(store,{model,input,tools,text}) {
+export async function generate(store,{model,input,tools,text,reasoning,onMetrics}) {
   const token=await accessToken(store);
   const client=new OpenAI({apiKey:token,baseURL:RESOURCE,organization:null,project:null,maxRetries:0,logLevel:'off',fetchOptions:{redirect:'error'},defaultHeaders:{authorization:`Bearer ${token}`,'openai-organization':null,'openai-project':null}});
-  let completed;
+  let completed,firstTextSeconds=null;const started=performance.now();
   try {
-    const stream=await client.responses.create({model,input:typeof input==='string'?[{role:'user',content:input}]:input,store:false,stream:true,...(tools?{tools}:{}),...(text?{text}:{})},{signal:AbortSignal.timeout(180000)});
+    const stream=await client.responses.create({model,input:typeof input==='string'?[{role:'user',content:input}]:input,store:false,stream:true,...(tools?{tools}:{}),...(text?{text}:{}),...(reasoning?{reasoning}:{})},{signal:AbortSignal.timeout(180000)});
     for await(const event of stream) {
       if (['response.failed','response.incomplete','error'].includes(event.type)) throw fail('inference_failed');
+      if(event.type==='response.output_text.delta'&&event.delta?.length&&firstTextSeconds===null)firstTextSeconds=(performance.now()-started)/1000;
       if (event.type==='response.completed') completed=event.response;
     }
   } catch(error) {
@@ -107,5 +108,6 @@ export async function generate(store,{model,input,tools,text}) {
     throw sanitized;
   }
   if (!completed) throw fail('stream_interrupted');
+  if(typeof onMetrics==='function')onMetrics({firstTextSeconds,totalSeconds:(performance.now()-started)/1000,inputTokens:completed.usage?.input_tokens??null,outputTokens:completed.usage?.output_tokens??null,reasoningTokens:completed.usage?.output_tokens_details?.reasoning_tokens??null,cachedInputTokens:completed.usage?.input_tokens_details?.cached_tokens??null});
   return completed;
 }

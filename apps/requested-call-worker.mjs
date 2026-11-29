@@ -11,7 +11,7 @@ try{
   const claim=await claimRequestedCall(db,{owner,job});
   let held=claim.allowed?null:claim.reason,connected=false;
   if(claim.allowed){try{
-   const {stdout}=await run('/usr/local/bin/node',['/opt/lucius/apps/voice-call.mjs','--requested-job',job.id,job.lease_token],{timeout:700000,maxBuffer:1024*1024});
+   const {stdout}=await run('/usr/local/bin/node',['/opt/lucius/apps/voice-call.mjs','--requested-job',job.id,job.lease_token],{maxBuffer:1024*1024});
    connected=stdout.split('\n').some(line=>{try{return JSON.parse(line).voiceConnected===true;}catch{return false;}});
    if(!connected)held='call_not_connected';
   }catch(error){connected=String(error.stdout||'').split('\n').some(line=>{try{return JSON.parse(line).voiceConnected===true;}catch{return false;}});held=connected?'conversation_interrupted':'call_unavailable';}}
