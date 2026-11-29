@@ -1,9 +1,9 @@
 import {randomUUID} from 'node:crypto';
 // An uncertain provider outcome is held for reconciliation, never blindly retried.
-export async function deliverOne(db, transport, { enabled = false, channels=['text'], key=null } = {}) {
+export async function deliverOne(db, transport, { enabled = false, channels=['text'], key=null, keyPatterns=null } = {}) {
   if (!enabled) return {disabled:true};
   const row=await db.transaction(async tx=>{
-    const found=(await tx.query("SELECT * FROM outbox WHERE state='queued' AND channel=ANY($1::text[]) AND ($2::text IS NULL OR key=$2) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1",[channels,key])).rows[0];
+    const found=(await tx.query("SELECT * FROM outbox WHERE state='queued' AND channel=ANY($1::text[]) AND ($2::text IS NULL OR key=$2) AND ($3::text[] IS NULL OR key LIKE ANY($3::text[])) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1",[channels,key,keyPatterns])).rows[0];
     if (!found) return null;
     await tx.query("UPDATE outbox SET state='sending' WHERE owner_id=$1 AND id=$2",[found.owner_id,found.id]);
     return found;

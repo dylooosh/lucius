@@ -18,3 +18,14 @@ test('A material closed-month correction is versioned once and waits for the pri
  assert.equal((await db.query("SELECT count(*) FROM jobs WHERE key='month-end:2026-11'")).rows[0].count,1);
  }finally{await db.close();}
 });
+test('Correction planning is disabled by default and creates at most one job per closed month per local day',async()=>{
+ const {scheduleCorrections}=await import('../packages/reports.mjs');const db=new PGlite();try{
+ await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.query("INSERT INTO owners(id) VALUES('owner')");
+ const old={window:{start:'2026-11-01'},spentCents:10000,budgetCents:200000,complete:true};
+ await persistReport(db,{owner:'owner',key:'month-end:2026-11',facts:old,bubbles:['Synthetic'],now:'2026-12-01T17:00Z',aiAvailable:true});
+ let reads=0;const options={db,ledger:new Ledger(db),owner:'owner',now:'2026-12-02T17:00Z',thresholdCents:1000,factsForDate:async date=>{reads++;assert.equal(date,'2026-11-30');return{...old,spentCents:12000};}};
+ assert.deepEqual(await scheduleCorrections(options),[]);assert.equal(reads,0);
+ await scheduleCorrections({...options,enabled:true});await scheduleCorrections({...options,enabled:true});
+ assert.equal((await db.query("SELECT count(*) FROM jobs WHERE kind='month-end-correction'")).rows[0].count,1);
+ }finally{await db.close();}
+});

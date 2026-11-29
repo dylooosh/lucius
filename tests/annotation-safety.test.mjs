@@ -7,6 +7,7 @@ test('A note cannot turn an unreversed debit into a refund; a valid classificati
  await ensureQuestions(db,'owner',[classifyTransaction(tx)],{now:new Date('2026-11-29T20:00Z')});
  await db.query("INSERT INTO jobs(owner_id,id,key,kind,payload,question_id,due_at) VALUES('owner','call','call','call','{}','purpose:debit',now())");
  const ledger=new Ledger(db),options={owner:'owner',messageId:'message',providerKey:'fixture',channel:'text',content:'It was refunded',expectedVersion:0};
+ await assert.rejects(ledger.applyIntent({...options,intent:{type:'answer_question',questionId:'purpose:debit',answer:'Not sure'}}),/missing_classification_purpose/);
  await assert.rejects(ledger.applyIntent({...options,intent:{type:'annotate_transaction',transactionId:'debit',purpose:'refund'}}),/purpose_sign_mismatch/);
  assert.equal((await db.query('SELECT count(*) FROM transaction_annotations')).rows[0].count,0);assert.equal((await db.query('SELECT count(*) FROM outbox')).rows[0].count,0);
  await ledger.applyIntent({...options,content:'Groceries',intent:{type:'annotate_transaction',transactionId:'debit',purpose:'spending'}});

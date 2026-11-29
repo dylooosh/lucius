@@ -13,7 +13,7 @@ def _load_voice():
   options.add_session_config_entry('session.inter_op.allow_spinning','0')
   voice.session=onnxruntime.InferenceSession(model,sess_options=options,providers=['CPUExecutionProvider'])
  return voice
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=16)
 def _synthesize(text,profile):
  global _voice
  with _lock:
@@ -24,7 +24,7 @@ def _synthesize(text,profile):
   return buffer.getvalue()
 def prewarm(texts):
  profile=os.environ.get('VOICE_NORMAN_PROFILE','original')
- for text in texts[:8]:_synthesize(text,profile)
+ for text in texts[:16]:_synthesize(text,profile)
 def synthesis_metrics():
  return dict(_last)
 def tts_to_wav(text):

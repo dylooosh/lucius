@@ -37,12 +37,13 @@ test('atomic cursor, pagination crash, durable answers, dedup, owner isolation a
   await ledger.enqueue('owner','call:q','call',{},now,'q');
   await ledger.enqueue('owner','call:q','call',{},now,'q');
   assert.equal((await db.query('SELECT * FROM jobs')).rows.length,1);
-  const command={owner:'owner',messageId:'m',providerKey:'inbound-1',channel:'text',content:'A gift',expectedVersion:0,intent:{type:'answer_question',questionId:'q',answer:'A gift'}};
+  const startingVersion=Number((await db.query("SELECT version FROM owners WHERE id='owner'")).rows[0].version);
+  const command={owner:'owner',messageId:'m',providerKey:'inbound-1',channel:'text',content:'A gift',expectedVersion:startingVersion,intent:{type:'answer_question',questionId:'q',answer:'A gift'}};
   const outcome=await ledger.applyIntent(command);assert.equal(outcome.saved,true);
   assert.equal((await ledger.applyIntent(command)).duplicate,true);
   assert.equal((await db.query('SELECT state FROM jobs')).rows[0].state,'cancelled');
   assert.equal((await db.query('SELECT * FROM outbox')).rows.length,1);
-  await assert.rejects(()=>ledger.applyIntent({...command,owner:'other',messageId:'x',providerKey:'x',intent:{type:'answer_question',questionId:'q',answer:'invalid'}}),/invalid_question/);
+  await assert.rejects(()=>ledger.applyIntent({...command,owner:'other',expectedVersion:0,messageId:'x',providerKey:'x',intent:{type:'answer_question',questionId:'q',answer:'invalid'}}),/invalid_question/);
   assert.equal((await db.query("SELECT * FROM messages WHERE owner_id='other'")).rows.length,0);
   await ledger.enqueue('owner','daily:2026-11-27','daily',{},now);
   let job=await ledger.lease(now,'2026-11-28T03:01:00Z');assert.ok(job);
@@ -51,6 +52,6 @@ test('atomic cursor, pagination crash, durable answers, dedup, owner isolation a
   await ledger.finish(reclaimed);
   await db.close();db=new PGlite(dir);
   assert.equal((await db.query('SELECT state,answer FROM questions')).rows[0].answer,'A gift');
-  assert.equal((await db.query('SELECT version FROM owners WHERE id=$1',['owner'])).rows[0].version,1);
+  assert.equal((await db.query('SELECT version FROM owners WHERE id=$1',['owner'])).rows[0].version,startingVersion+1);
   await db.close();await rm(dir,{recursive:true,force:true});
 });

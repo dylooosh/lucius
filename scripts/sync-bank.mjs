@@ -1,9 +1,11 @@
+import{scheduleCorrections}from'../packages/reports.mjs';
+import{buildFinancialContext}from'../packages/conversation.mjs';
 import {runtimeConfig} from '../packages/runtime-config.mjs';
 import {readFile} from 'node:fs/promises';import pg from 'pg';
 import {EncryptedCredentialStore} from '../packages/credential-store.mjs';
 import {Plaid} from '../packages/plaid.mjs';import {Ledger,PgDatabase} from '../packages/ledger.mjs';
 import {syncBankItems} from '../packages/bank-sync.mjs';
-await runtimeConfig();
+const config=await runtimeConfig();
 const key=await readFile('/etc/lucius/credential.key'),credentials=JSON.parse(await readFile('/etc/lucius/plaid.json','utf8'));
 const store=new EncryptedCredentialStore('/var/lib/lucius/bank-auth',key),saved=await store.withLock(()=>store.read());
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:2}),db=new PgDatabase(pool),ledger=new Ledger(db);
@@ -13,6 +15,10 @@ try{
  await lock.query('SELECT pg_advisory_lock(719344)');
  await db.query('INSERT INTO owners(id) VALUES($1) ON CONFLICT DO NOTHING',[saved.ownerId]);
  const result=await syncBankItems({db,ledger,plaid,owner:saved.ownerId,items:saved.items});
+ if(result.complete&&config.scheduledReports){try{
+  const owner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];
+  await scheduleCorrections({db,ledger,owner:owner.id,enabled:true,thresholdCents:config.reportCorrectionThresholdCents,factsForDate:async date=>(await buildFinancialContext({db,owner,reportDate:date})).facts});
+ }catch{console.log(JSON.stringify({reportCorrectionHeld:true}));}}
  console.log(JSON.stringify(result));if(!result.complete)process.exitCode=1;
 }catch{console.log(JSON.stringify({error:'bank_sync_unavailable'}));process.exitCode=1;}
 finally{await lock.query('SELECT pg_advisory_unlock(719344)');lock.release();await pool.end();}

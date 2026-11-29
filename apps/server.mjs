@@ -11,7 +11,7 @@ http.createServer(async(req,res)=>{
   res.setHeader('Content-Type','application/json');res.setHeader('Cache-Control','no-store');
   if (!equal(req.headers.authorization||'',`Bearer ${secret}`)) {res.writeHead(401);res.end('{"error":"unauthorized"}');return;}
   if(req.method==='GET'&&req.url==='/budgets'){
-    try{const rows=await db.query('SELECT id,amount_cents,effective_date,confirmed,version FROM budget_versions ORDER BY effective_date DESC,version DESC');res.end(JSON.stringify({budgets:rows.rows}));}
+    try{const rows=await db.query('SELECT id,amount_cents,effective_date,confirmed,version FROM budget_versions ORDER BY effective_date DESC,version DESC');const owners=(await db.query('SELECT version FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');res.end(JSON.stringify({ownerVersion:Number(owners[0].version),budgets:rows.rows}));}
     catch{res.writeHead(503);res.end('{"error":"database_unavailable"}');}return;
   }
   const confirmation=/^\/budgets\/([a-zA-Z0-9-]{1,80})\/confirm$/.exec(req.url||'');

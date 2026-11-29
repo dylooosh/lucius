@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-export const deliveryProbeText='Lucius setup check: this is the same Messages thread after an idle period. No financial action is needed.';
+export const deliveryProbeText="Hey, it's Lucius. Just checking that I can still reach you here after a quiet day. No need to reply.";
 export async function prepareDeliveryProbe(db,{owner,job,now=new Date().toISOString()}){
  if(job.payload?.ownerApproved!==true||!Number.isFinite(Date.parse(job.payload.expiresAt)))throw Error('probe_not_approved');
  return db.transaction(async tx=>{

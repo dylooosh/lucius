@@ -25,18 +25,39 @@ export function renderMonthEnd(facts) {
   if(facts.provisional)return [`${facts.window.start.slice(0,7)} provisional review: known posted spending subtotal ${money(facts.spentCents)}. Reconciliation is incomplete; final spending and budget performance are unavailable.`];
   return [`${facts.window.start.slice(0,7)} ${facts.provisional?'provisional':'closed'}: ${money(facts.spentCents)} posted spending against ${money(facts.budgetCents)}. ${money(Math.abs(facts.remainingCents))} ${facts.remainingCents<0?'over':'under'} budget.`,...facts.rankedCategories.slice(0,3).map(([name,amount])=>`${name}: ${money(amount)}.`)];
 }
-export async function persistReport(db, {owner,key,facts,bubbles,now,currentDate,jobDate,aiAvailable,materialCorrectionCents=null}) {
+export function materialReportChange(previous,facts,threshold){
+ if(!Number.isSafeInteger(threshold)||threshold<=0)return false;
+ const changed=previous.spentCents!==facts.spentCents||previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents;
+ return changed&&(previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents||Math.abs(previous.spentCents-facts.spentCents)>=threshold);
+}
+export async function scheduleCorrections({db,ledger,owner,factsForDate,now=new Date().toISOString(),enabled=false,thresholdCents}){
+ if(!enabled||!Number.isSafeInteger(thresholdCents)||thresholdCents<=0)return [];
+ const latest=(await db.query("SELECT DISTINCT ON(period_key) period_key,facts,version FROM finance_snapshots WHERE owner_id=$1 AND period_key LIKE 'month-end:%' ORDER BY period_key,version DESC",[owner])).rows;
+ const keys=[];
+ for(const previous of latest){
+  const period=previous.period_key.slice('month-end:'.length);
+  if(!/^\d{4}-\d{2}$/.test(period))continue;
+  const [year,month]=period.split('-').map(Number);
+  const date=new Date(Date.UTC(year,month,0)).toISOString().slice(0,10);
+  if(Date.parse(now)-Date.parse(date+'T23:59:59Z')>93*86400000||date>=localDate(now))continue;
+  const facts=await factsForDate(date);
+  if(!materialReportChange(previous.facts,facts,thresholdCents))continue;
+  const key='correction:'+period+':'+localDate(now);
+  await ledger.enqueue(owner,key,'month-end-correction',{periodKey:previous.period_key,date},now);
+  keys.push(key);
+ }
+ return keys;
+}
+export async function persistReport(db, {owner,key,facts,bubbles,now,currentDate,jobDate,aiAvailable,materialCorrectionCents=null,expectedVersion}) {
   // Prevent a missed prior-day job from becoming today's report; no fallback on AI outage.
   if (!aiAvailable) return {held:'ai_unavailable'};
   if (key.startsWith('daily:') && jobDate!==currentDate) return {held:'expired_daily'};
   return db.transaction(async tx=>{
-    await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
+    const current=(await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
+    if(expectedVersion!==undefined&&Number(current?.version)!==expectedVersion)throw Error('stale_version');
     const previous=(await tx.query('SELECT version,facts FROM finance_snapshots WHERE owner_id=$1 AND period_key=$2 ORDER BY version DESC LIMIT 1',[owner,key])).rows[0];
     if(previous){
-      const threshold=Number.isSafeInteger(materialCorrectionCents)&&materialCorrectionCents>0;
-      const changed=previous.facts.spentCents!==facts.spentCents||previous.facts.complete!==facts.complete||previous.facts.budgetCents!==facts.budgetCents;
-      const material=previous.facts.complete!==facts.complete||previous.facts.budgetCents!==facts.budgetCents||Math.abs(previous.facts.spentCents-facts.spentCents)>=materialCorrectionCents;
-      if(!key.startsWith('month-end:')||!threshold||!changed||!material)return {duplicate:true};
+      if(!key.startsWith('month-end:')||!materialReportChange(previous.facts,facts,materialCorrectionCents))return {duplicate:true};
       const lastKey=Number(previous.version)===1?key:key+':correction:'+previous.version;
       const delivered=(await tx.query('SELECT state FROM outbox WHERE owner_id=$1 AND key=$2',[owner,lastKey])).rows[0];
       if(delivered?.state!=='sent')return {held:'previous_delivery_unconfirmed'};

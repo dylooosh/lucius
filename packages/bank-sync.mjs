@@ -3,6 +3,7 @@ import {syncLiabilities} from './liabilities.mjs';
 const safeCode=error=>/^[A-Z_0-9]{1,80}$/.test(error.code||'')?error.code:'sync_failed';
 export async function syncBankItems({db,ledger,plaid,owner,items,now=()=>new Date().toISOString()}){
  const outcomes=[];
+ await db.transaction(async tx=>{await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);await health(tx,owner,'plaid','syncing',now());await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);});
  for(const item of items){
   try{
    await db.query('INSERT INTO plaid_items(owner_id,id,provider_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[owner,item.id,item.providerId]);
@@ -24,8 +25,9 @@ export async function syncBankItems({db,ledger,plaid,owner,items,now=()=>new Dat
    });
    const rows=await ledger.sync(owner,item.id,plaid.source(item.accessToken),observedAt);
    try{
-    const liabilities=await syncLiabilities({db,plaid,owner,itemId:item.id,accessToken:item.accessToken,observedAt});
-    if(liabilities.requiresConsent)await health(db,owner,'liabilities:'+item.id,'requires_consent',observedAt);
+    if(!response.accounts.some(a=>['credit','loan'].includes(a.type))){await health(db,owner,'liabilities:'+item.id,'not_applicable',observedAt);}
+    else{const liabilities=await syncLiabilities({db,plaid,owner,itemId:item.id,accessToken:item.accessToken,observedAt});
+    if(liabilities.requiresConsent)await health(db,owner,'liabilities:'+item.id,'requires_consent',observedAt);}
    }catch(error){await health(db,owner,'liabilities:'+item.id,'error',observedAt,safeCode(error));}
    outcomes.push({syncCompleted:true,accounts:response.accounts.length,transactions:rows.length,baselineHistorical:rows.filter(t=>t.knownAtBaseline).length});
   }catch(error){
@@ -35,7 +37,7 @@ export async function syncBankItems({db,ledger,plaid,owner,items,now=()=>new Dat
   }
  }
  const complete=outcomes.length>0&&outcomes.every(o=>o.syncCompleted);
- await health(db,owner,'plaid',complete?'healthy':'error',now(),complete?null:'partial_sync_failure');
+ await db.transaction(async tx=>{await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);await health(tx,owner,'plaid',complete?'healthy':'error',now(),complete?null:'partial_sync_failure');await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);});
  return {complete,outcomes};
 }
 async function health(db,owner,provider,status,at,error=null){

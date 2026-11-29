@@ -1,7 +1,11 @@
 import {money} from './finance.mjs';
 // Monetary prose is rendered from named ledger facts; model arithmetic is rejected.
-export function replyFacts({allocation,facts,liabilities=[]}) {
+export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  const refs={};
+ for(const balance of balances.filter(b=>!b.stale&&b.currency==='USD')){
+  for(const [field,key]of [['availableCents','available'],['currentCents','current'],['limitCents','limit']])if(balance[field]!=null)refs['balance.'+balance.accountId+'.'+key]=money(balance[field]);
+ }
+
  for(const liability of liabilities.filter(l=>!l.stale)){
   const prefix='liability.'+liability.accountId+'.';
   for(const [field,key]of [['minimumPaymentCents','minimum'],['statementBalanceCents','statementBalance'],['nextPaymentCents','nextPayment']])if(liability[field]!=null)refs[prefix+key]=money(liability[field]);
@@ -21,6 +25,7 @@ export function renderReply(template,refs,{intent=null}={}){
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
  if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(template))throw Error('uncommitted_claim');
+ if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
  if(questions.length>1||template.replace(/\{\{[^{}]+\}\}/g,'').includes('?'))throw Error('untracked_question');
  const rendered=template.replace(/\{\{([^{}]+)\}\}/g,(_,key)=>{

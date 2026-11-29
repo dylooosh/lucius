@@ -22,3 +22,12 @@ test('one daily key, correct closed month, missed-day and AI-outage holds',async
   assert.deepEqual(await persistReport(db,params),{duplicate:true});
   assert.equal((await db.query('SELECT * FROM outbox')).rows.length,1);await db.close();
 });
+test('A budget or bank version change while a report is being written prevents stale delivery',async()=>{
+ const db=new PGlite();try{
+ await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+ await db.query("INSERT INTO owners(id,version) VALUES('owner',1)");
+ await assert.rejects(persistReport(db,{owner:'owner',key:'daily:2026-11-29',facts:{},bubbles:['Synthetic stale report'],now:'2026-11-29T20:00Z',currentDate:'2026-11-29',jobDate:'2026-11-29',aiAvailable:true,expectedVersion:0}),/stale_version/);
+ assert.equal((await db.query('SELECT count(*) FROM finance_snapshots')).rows[0].count,0);
+ assert.equal((await db.query('SELECT count(*) FROM outbox')).rows[0].count,0);
+ }finally{await db.close();}
+});

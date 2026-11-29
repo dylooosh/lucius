@@ -27,7 +27,7 @@ export async function ensureQuestions(db,owner,transactions,{now=new Date(),rule
   // Stable identities prevent a known purchase from resurfacing after a retry or restart.
   await db.transaction(async t=>{
    await t.query("INSERT INTO events(owner_id,id,logical_key,severity,evidence) VALUES($1,$2,$2,'review',$3) ON CONFLICT DO NOTHING",[owner,eventId,{transactionId:tx.id,kind:'classification_review'}]);
-   await t.query("INSERT INTO questions(owner_id,id,event_id,state,text) VALUES($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING",[owner,questionId,eventId,tx.amountCents<0?`What was the ${money(-tx.amountCents)} credit from ${tx.merchant||'an unknown source'} on ${tx.date}: income, a refund, or a transfer?`:`What was the ${money(tx.amountCents)} ${tx.merchant||'payment'} on ${tx.date} for?`]);
+   await t.query("INSERT INTO questions(owner_id,id,event_id,state,text) VALUES($1,$2,$3,'open',$4) ON CONFLICT(owner_id,id) DO UPDATE SET text=excluded.text WHERE questions.state IN ('open','deferred','suppressed')",[owner,questionId,eventId,tx.amountCents<0?`What was the ${money(-tx.amountCents)} credit from ${tx.merchant||'an unknown source'} on ${tx.date}: income, a refund, or a transfer?`:`What was the ${money(tx.amountCents)} ${tx.merchant||'payment'} on ${tx.date} for?`]);
    await t.query("UPDATE questions SET state='open' WHERE owner_id=$1 AND id=$2 AND state='suppressed'",[owner,questionId]);
    await t.query("UPDATE events SET status='open' WHERE owner_id=$1 AND id=$2 AND status='resolved'",[owner,eventId]);
   });

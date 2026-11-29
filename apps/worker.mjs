@@ -1,20 +1,20 @@
 import{prepareDeliveryProbe}from'../packages/delivery-probe.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
 const config=await runtimeConfig();
-import{planReply,commitReply}from'../packages/conversation.mjs';
+import{planReply,commitReply,buildFinancialContext}from'../packages/conversation.mjs';
 import{readFile}from'node:fs/promises';import{randomUUID}from'node:crypto';import{execFile}from'node:child_process';import{promisify}from'node:util';import pg from'pg';
-import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{localDate}from'../packages/finance.mjs';import{scheduleReports,persistReport}from'../packages/reports.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
+import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{localDate}from'../packages/finance.mjs';import{scheduleReports,persistReport,materialReportChange}from'../packages/reports.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
 const run=promisify(execFile),pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db);
 const lock=await pool.connect();const locked=(await lock.query('SELECT pg_try_advisory_lock(719342) AS locked')).rows[0].locked;if(!locked){lock.release();await pool.end();process.exit(0);}
 const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/etc/lucius/credential.key'));
 const chat=config.chatId;
 try{
- const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');const owner=owners[0];
+ const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString());
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  if(job){
- if(!['daily','month-end','inbound_text','delivery_probe'].includes(job.kind))throw Error('unsupported_job');
+ if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
  if(job.kind==='delivery_probe'){
   await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});
@@ -31,21 +31,30 @@ try{
  }
  }
  if(message){
- if(['daily','month-end'].includes(job.kind)){
+ if(['daily','month-end','month-end-correction'].includes(job.kind)){
   try{await run('/usr/local/bin/node',['/opt/lucius/scripts/sync-bank.mjs'],{timeout:180000,maxBuffer:65536});}
   catch{await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'plaid','error',now(),'pre_report_sync_incomplete') ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class='pre_report_sync_incomplete'",[owner.id]);}
  }
- const {reply,intent,facts}=await planReply({db,owner,auth,message,reportDate:job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):undefined});
+ owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
+ const reportDate=job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):job.kind==='month-end-correction'?job.payload.date:undefined;
+ if(job.kind==='month-end-correction'){
+  const previous=(await db.query('SELECT facts FROM finance_snapshots WHERE owner_id=$1 AND period_key=$2 ORDER BY version DESC LIMIT 1',[owner.id,job.payload.periodKey])).rows[0];
+  const current=(await buildFinancialContext({db,owner,reportDate})).facts;
+  if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
+ }
+ if(message){
+ const {reply,intent,facts}=await planReply({db,owner,auth,message,reportDate,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls}});
  if(job.kind==='inbound_text'){
  await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,intent});
  }
- else await persistReport(db,{owner:owner.id,key:job.key,facts,bubbles:[reply],now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true});
+ else await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles:[reply],materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
  await ledger.finish(job);
+ }
  }
  }
  const transport={send:async({payload})=>{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
- const delivery=await deliverOne(db,transport,{enabled:config.liveReplies});if(!delivery.empty)console.log(JSON.stringify(delivery));
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...(config.scheduledReports?['daily:%','month-end:%']:[])]});if(!delivery.empty)console.log(JSON.stringify(delivery));
 }catch(e){console.log(JSON.stringify({held:true,error:e.code||'runtime_unavailable'}));process.exitCode=1;}finally{await lock.query('SELECT pg_advisory_unlock(719342)');lock.release();await pool.end();}

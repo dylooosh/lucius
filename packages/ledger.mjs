@@ -32,6 +32,7 @@ export class Ledger {
     }
     const providerUpdatedAt = await source.lastProviderUpdate(item);
     return this.db.transaction(async tx => {
+      await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
       const current = (await tx.query('SELECT * FROM plaid_items WHERE owner_id=$1 AND id=$2 FOR UPDATE',[owner,item])).rows[0];
       if (current.cursor !== original.cursor) throw new Error('concurrent_sync_retry');
       const existing = (await tx.query('SELECT data FROM transactions WHERE owner_id=$1 AND item_id=$2',[owner,item])).rows.map(r=>r.data);
@@ -44,6 +45,7 @@ export class Ledger {
         await tx.query('INSERT INTO transaction_versions VALUES($1,$2,$3,$4,$5,$6)',[owner,item,row.id,saved.rows[0].revision,row,observedAt]);
       }
       await tx.query('UPDATE plaid_items SET cursor=$3, initialized=$6,ingested_at=$4,provider_updated_at=$5,error_class=NULL WHERE owner_id=$1 AND id=$2',[owner,item,cursor,observedAt,providerUpdatedAt,current.initialized||historicalReady]);
+      await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       return staged;
     });
   }
@@ -83,6 +85,7 @@ export class Ledger {
           await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,transactionId,intent.purpose,messageId,expectedVersion+1]);
         }
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,intent.questionId,intent.answer]);
+        await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=(SELECT event_id FROM questions WHERE owner_id=$1 AND id=$2) AND status='open'",[owner,intent.questionId]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
       } else if (intent.type === 'defer_questions') {
         for (const q of intent.questionIds) {
@@ -102,6 +105,8 @@ export class Ledger {
       } else if (intent.type === 'acknowledge_event') {
         await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,intent.eventId]);
         const qs = (await tx.query('SELECT id FROM questions WHERE owner_id=$1 AND event_id=$2',[owner,intent.eventId])).rows;
+        const evidence=(await tx.query('SELECT evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,intent.eventId])).rows[0]?.evidence;
+        if(evidence?.kind!=='classification_review')await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND event_id=$2",[owner,intent.eventId,content]);
         for (const q of qs) await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q.id]);
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
@@ -116,7 +121,7 @@ export class Ledger {
         await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,intent.ruleId,expectedVersion+1,{...definition,revoked:true,sourceMessage:messageId}]);
       } else if(intent.type==='stop_calls'){
         await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{callsOptOut}','true'::jsonb) WHERE id=$1",[owner]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind='call' AND state IN ('queued','running')",[owner]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind IN ('call','requested_call') AND state IN ('queued','running')",[owner]);
       }
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
@@ -128,9 +133,9 @@ export class Ledger {
   async enqueue(owner,key,kind,payload,dueAt,questionId=null) {
     await this.db.query('INSERT INTO jobs(owner_id,id,key,kind,payload,due_at,question_id) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(owner_id,key) DO NOTHING',[owner,id(),key,kind,payload,dueAt,questionId]);
   }
-  async lease(now, leaseUntil) {
+  async lease(now, leaseUntil, {kinds=null}={}) {
     return this.db.transaction(async tx=>{
-      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 ORDER BY due_at FOR UPDATE SKIP LOCKED LIMIT 1`,[now]);
+      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 AND ($2::text[] IS NULL OR kind=ANY($2::text[])) ORDER BY due_at FOR UPDATE SKIP LOCKED LIMIT 1`,[now,kinds]);
       const job = result.rows[0];
       if (!job) return null;
       const token = id();

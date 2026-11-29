@@ -1,5 +1,5 @@
 """Private line-based IPC. Never print credentials, transcripts, or SIP diagnostics."""
-import sys, json, os, glob, time
+import sys, json, os, glob, time, signal
 
 def emit(event):
     print('LUCIUS:' + json.dumps(event), flush=True)
@@ -24,6 +24,7 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
         'VOICE_LOG_LEVEL': '0', 'VOICE_CONSOLE_LEVEL': '0',
         'VOICE_DISPLAY_NAME': 'Lucius',
         'VOICE_END_SILENCE': '1.0',
+        'LUCIUS_VOICE_WARMUP':json.dumps(config.get('warmup',[])[:12]),
         'LUCIUS_AUDIO_CHECK': '1' if config.get('audioCheck') else '0',
         'PATH': root + '/.local/bin:' + root + '/venv/bin:' + env.get('PATH',''),
     })
@@ -44,8 +45,13 @@ def timed_transcribe(path):
 voice_agent._transcribe_stream=timed_transcribe
 session = voice_agent.CallSession()
 phase='starting_media'
+def terminate_call(signum,frame):
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM,terminate_call)
 try:
-    prewarm((["Hey, it's Lucius. How do I sound now?",'Thanks for checking that with me.'] if os.environ.get('LUCIUS_AUDIO_CHECK')=='1' else [])+["I didn't catch that, could you say it once more?","I couldn't make that out, so let's leave it there."])
+    warmup=json.loads(os.environ.get('LUCIUS_VOICE_WARMUP','[]'))
+    if not isinstance(warmup,list) or any(not isinstance(t,str) or len(t)>200 for t in warmup):raise ValueError('invalid_voice_warmup')
+    prewarm((["Hey, it's Lucius. How do I sound now?",'Thanks for checking that with me.'] if os.environ.get('LUCIUS_AUDIO_CHECK')=='1' else warmup)+["I didn't catch that, could you say it once more?","I couldn't make that out, so let's leave it there."])
     session.start_lib()
     phase='dialing'
     emit({'event':'dialing'})
