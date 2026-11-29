@@ -38,4 +38,17 @@ class SttTest(unittest.TestCase):
             self.assertEqual(transcribe(path,request=unavailable),'')
             self.assertEqual(requests,[3]);self.assertEqual(recognition_metrics()['status'],'unavailable')
 
+    def test_confident_repeated_sentence_is_not_committed_as_an_answer(self):
+        class Response:
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def read(self):return json.dumps({'text':('What is my savings target? '*4),'segments':[{'avg_logprob':-.1,'no_speech_prob':.01}]}).encode()
+        with tempfile.TemporaryDirectory() as folder:
+            path=folder+'/synthetic.wav'
+            with wave.open(path,'wb') as audio:
+                audio.setnchannels(1);audio.setsampwidth(2);audio.setframerate(16000);audio.writeframes(bytes(32000))
+            self.assertEqual(transcribe(path,request=lambda *a,**kw:Response()),'')
+            self.assertEqual(recognition_metrics()['status'],'uncertain')
+            self.assertTrue(recognition_metrics()['repetitionDetected'])
+
 if __name__=='__main__':unittest.main()

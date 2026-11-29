@@ -1,4 +1,5 @@
 import math,wave,json,time,re,urllib.request
+from lucius_pcm import recognition_wav
 _last={}
 
 def recognition_metrics():return dict(_last)
@@ -24,16 +25,20 @@ def transcribe(path,request=urllib.request.urlopen):
     try:
         fields=recognition_fields(path);boundary='LuciusLocalSpeechBoundary';body=b''
         for name,value in fields.items():body+=(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n').encode()
-        with open(path,'rb') as audio:
-            body+=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode()+audio.read()+(f'\r\n--{boundary}--\r\n').encode()
+        body+=(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="speech.wav"\r\nContent-Type: audio/wav\r\n\r\n').encode()+recognition_wav(path)+(f'\r\n--{boundary}--\r\n').encode()
         outgoing=urllib.request.Request('http://127.0.0.1:8642/inference',data=body,headers={'Content-Type':f'multipart/form-data; boundary={boundary}'})
         with request(outgoing,timeout=3) as response:data=json.loads(response.read())
         text=data.get('text','').strip();segments=data.get('segments',[])
         logprobs=[s['avg_logprob'] for s in segments if type(s.get('avg_logprob')) in (int,float) and math.isfinite(s['avg_logprob'])]
         silence=[s['no_speech_prob'] for s in segments if type(s.get('no_speech_prob')) in (int,float) and math.isfinite(s['no_speech_prob'])]
-        uncertain=not text or not logprobs or min(logprobs)<-1.0 or (silence and max(silence)>.6)
+        # A confident decoder can still hallucinate a repeated sentence. Reject
+        # the ambiguous result instead of silently editing a financial answer.
+        words=re.findall(r"[\w']+",text.lower())
+        repeated=any(len(words)%size==0 and len(words)//size>=3 and words==words[:size]*(len(words)//size) for size in range(3,len(words)//3+1))
+        uncertain=not text or not logprobs or min(logprobs)<-1.0 or (silence and max(silence)>.6) or repeated
         control=bool(re.search(r"\b(?:stop calling|do not call|don't call|hang up)\b",text,re.I))
         _last={'status':'control' if control else 'uncertain' if uncertain else 'ready','serverSeconds':round(time.monotonic()-started,4),'audioContextFrames':fields['audio_ctx']}
+        if repeated:_last['repetitionDetected']=True
         if logprobs:_last['minimumLogprob']=min(logprobs)
         if silence:_last['maximumNoSpeechProbability']=max(silence)
         return text if control or not uncertain else ''

@@ -1,6 +1,7 @@
+import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility}from'../packages/requested-calls.mjs';
 import{chooseVoiceStyle,chooseVoicePhrase,styleWarmup}from'../packages/voice-style.mjs';
-import{boundedGoodbye,concernResponse}from'../packages/voice-closing.mjs';
+import{boundedGoodbye,concernResponse,isClosingReply}from'../packages/voice-closing.mjs';
 import{appendVoiceFollowup}from'../packages/voice-turn.mjs';
 import pg from'pg';import{readFile,mkdir,mkdtemp,rm}from'node:fs/promises';import{randomUUID}from'node:crypto';import{spawn}from'node:child_process';import{createInterface}from'node:readline';
 import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{planReply,commitReply}from'../packages/conversation.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
@@ -20,7 +21,7 @@ function speak(text,listen=true){
   if(closed||!child?.stdin.writable)return reject(Error('call_ended'));
   const timeout=setTimeout(()=>{pending.delete(id);reject(Error('speech_timeout'));},60000);
   pending.set(id,{resolve:event=>{clearTimeout(timeout);if(event.ended)reject(Error('call_ended'));else resolve({id:'voice:'+sessionId+':'+id});},reject:error=>{clearTimeout(timeout);reject(error);}});
-  child.stdin.write(JSON.stringify({action:'speak',id,text,listen})+'\n');
+  child.stdin.write(JSON.stringify({action:'speak',id,text:formatSpeechText(text),listen})+'\n');
  });
 }
 async function deliver(key,listen){
@@ -128,6 +129,7 @@ try{
    lastAcknowledgement=lastAcknowledgement?chooseVoicePhrase('acknowledgement',lastAcknowledgement):style.acknowledgement;
    await db.query("UPDATE outbox SET payload=$3 WHERE owner_id=$1 AND key=$2 AND state='queued'",[owner.id,keyToSend,{bubbles:[lastAcknowledgement]}]);
   }
+  if(plan.shouldEndCall||isClosingReply(plan.reply)){await deliver(keyToSend,false);break;}
   if(wrappingUp){
    detailPrompts=0;
    const listen=!plan.intent&&plan.reply.includes('?');

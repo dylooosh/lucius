@@ -12,7 +12,7 @@ class AudioTest(unittest.TestCase):
         self.assertEqual(changes,[('opus/48000/2',255),('G722/16000/1',240)])
         config=SimpleNamespace(medConfig=SimpleNamespace())
         configure_media(config)
-        self.assertEqual(config.medConfig.clockRate,16000)
+        self.assertEqual(config.medConfig.clockRate,48000)
         self.assertEqual(config.medConfig.quality,10)
         self.assertEqual(config.medConfig.jbInit,80)
         self.assertTrue(param.setting.plc)

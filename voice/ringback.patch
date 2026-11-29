@@ -13,7 +13,40 @@
  
  
  def _wav_duration(path: str) -> float:
-@@ -348,9 +344,8 @@
+@@ -159,30 +155,8 @@
+ 
+ 
+ def _wav_snapshot(src: str) -> str:
+-    """Rewrite a still-being-recorded WAV with a CORRECT length header so a transcriber
+-    sees ALL audio captured so far. An in-progress pjsua recorder leaves the data-size
+-    field stale (set at close), so reading it directly yields only a fragment. Returns a
+-    temp path (caller removes it) or "" if there's no audio yet."""
+-    try:
+-        with open(src, "rb") as f:
+-            head = f.read(44)
+-            if len(head) < 44 or head[:4] != b"RIFF":
+-                return ""
+-            ch = struct.unpack_from("<H", head, 22)[0] or 1
+-            sr = struct.unpack_from("<I", head, 24)[0]
+-            bits = struct.unpack_from("<H", head, 34)[0] or 16
+-            pcm = f.read()                       # everything written so far, past the header
+-    except OSError:
+-        return ""
+-    if not pcm or sr == 0:
+-        return ""
+-    dst = tempfile.mktemp(suffix=".wav")
+-    with wave.open(dst, "wb") as w:
+-        w.setnchannels(ch)
+-        w.setsampwidth(bits // 8)
+-        w.setframerate(sr)
+-        w.writeframes(pcm)
+-    return dst
++    from lucius_pcm import wav_snapshot
++    return wav_snapshot(src)
+ 
+ 
+ def _rm(path: str) -> None:
+@@ -348,9 +322,8 @@
  
  
  def _wsrv_warm():
@@ -25,7 +58,7 @@
  
  
  def _wsrv_ready(wait_sec: float = 12.0) -> bool:
-@@ -366,111 +361,11 @@
+@@ -366,111 +339,11 @@
  
  
  def _transcribe_stream(wav: str) -> str:
@@ -142,7 +175,32 @@
  
  
  def _listen_summary(st: dict, wav_bytes: int, result: str, hangup: bool = False) -> None:
-@@ -539,6 +434,7 @@
+@@ -513,22 +386,8 @@
+ 
+ 
+ def _tail_rms(path: str, seconds: float = 0.25) -> float:
+-    """RMS of the last `seconds` of a (possibly still-growing) 16-bit mono WAV."""
+-    try:
+-        size = os.path.getsize(path)
+-        if size <= 44:
+-            return 0.0
+-        nbytes = int(16000 * 2 * seconds)
+-        with open(path, "rb") as f:
+-            f.seek(max(44, size - nbytes))
+-            raw = f.read()
+-        if len(raw) < 2:
+-            return 0.0
+-        n = len(raw) // 2
+-        vals = struct.unpack("<%dh" % n, raw[: n * 2])
+-        return math.sqrt(sum(v * v for v in vals) / n)
+-    except OSError:
+-        return 0.0
++    from lucius_pcm import tail_rms
++    return tail_rms(path, seconds)
+ 
+ 
+ class _Call(pj.Call):
+@@ -539,6 +398,7 @@
      def onCallState(self, prm):
          ci = self.getInfo()
          self.session.last_state = ci.state
@@ -150,7 +208,7 @@
          if ci.state == pj.PJSIP_INV_STATE_CONFIRMED:
              self.session.connected = True
          if ci.state == pj.PJSIP_INV_STATE_DISCONNECTED:
-@@ -562,6 +458,7 @@
+@@ -562,6 +422,7 @@
          self.connected = False
          self.disconnected = False
          self.last_state = None
@@ -158,7 +216,7 @@
          self.noise_floor = 0.0  # ambient RMS measured at call connect (see place_call)
          self.half_duplex = HALF_DUPLEX  # flips on if speaker echo is detected mid-call
          self.log = []          # unified conversation timeline (claude + user turns)
-@@ -623,14 +520,18 @@
+@@ -623,14 +484,18 @@
          if _stun:
              cfg.uaConfig.stunServer.append(_stun)
              print(f"[ringback] STUN enabled: {_stun}", file=sys.stderr, flush=True)
@@ -178,7 +236,7 @@
          # We never use the local sound card — all media is file<->call(RTP). On headless
          # Linux / containers we force a NULL audio device so pjsua2 never needs a real one
          # (this is what lets the engine run fully headless). On macOS we KEEP the existing,
-@@ -646,6 +547,8 @@
+@@ -646,6 +511,8 @@
                  print(f"[ringback] setNullDev() failed: {e}", file=sys.stderr)
  
          acfg = pj.AccountConfig()
@@ -187,7 +245,7 @@
          # add the caller-ID display name to the From header if configured
          acfg.idUri = f'"{SIP_DISPLAY_NAME}" <{SIP_ID}>' if SIP_DISPLAY_NAME else SIP_ID
          acfg.regConfig.registrarUri = ""    # do NOT register (avoids self-call fork)
-@@ -750,6 +653,9 @@
+@@ -750,6 +617,9 @@
              wav_bytes = 0
          if text is None or self.disconnected:    # hang-up mid-turn
              _listen_summary(st, wav_bytes, "", hangup=True)

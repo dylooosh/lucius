@@ -1,6 +1,7 @@
 def configure_media(config):
-    # Keep the proven 16 kHz capture path; use the best resampler for native-rate TTS.
-    config.medConfig.clockRate = 16000
+    # Preserve Norman's native bandwidth through playback. Recognition has its
+    # own explicit 16 kHz conversion; it must not constrain the call bridge.
+    config.medConfig.clockRate = 48000
     config.medConfig.quality = 10
     config.medConfig.noVad = True
     config.medConfig.jbInit = 80
