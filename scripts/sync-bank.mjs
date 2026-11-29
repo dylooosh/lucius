@@ -10,12 +10,12 @@ try{await db.query('INSERT INTO owners(id) VALUES($1) ON CONFLICT DO NOTHING',[s
 for(const item of saved.items){
 await db.query('INSERT INTO plaid_items(owner_id,id,provider_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[saved.ownerId,item.id,item.providerId]);
 const accounts=await plaid.call('/accounts/get',{access_token:item.accessToken});
-for(const a of accounts.accounts){await db.query('INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,id) DO UPDATE SET label=excluded.label,coverage=excluded.coverage',[saved.ownerId,a.account_id,item.id,a.name,{type:a.type,subtype:a.subtype,currency:a.balances.iso_currency_code}]);}
+for(const a of accounts.accounts){await db.query('INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,id) DO UPDATE SET label=excluded.label,coverage=excluded.coverage',[saved.ownerId,a.account_id,item.id,a.name,{type:a.type,subtype:a.subtype,currency:a.balances.iso_currency_code,institution:item.institutionName||null}]);}
 for(const a of accounts.accounts){
 const b=a.balances,at=new Date().toISOString();
-const amount=v=>v===null?null:cents(v);
+const amount=v=>v==null?null:cents(v);
 if(b.iso_currency_code!=='USD')continue;
-await db.query('INSERT INTO balance_snapshots(owner_id,id,data) VALUES($1,$2,$3)',[saved.ownerId,`${a.account_id}:${at}`,{accountId:a.account_id,observedAt:at,currency:'USD',currentCents:amount(b.current),availableCents:amount(b.available),limitCents:amount(b.limit)}]);
+await db.query('INSERT INTO balance_snapshots(owner_id,id,data) VALUES($1,$2,$3)',[saved.ownerId,`${a.account_id}:${at}`,{accountId:a.account_id,observedAt:at,currency:'USD',providerUpdatedAt:b.last_updated_datetime||null,freshness:'cached',currentCents:amount(b.current),availableCents:amount(b.available),limitCents:amount(b.limit)}]);
 }
 const rows=await ledger.sync(saved.ownerId,item.id,plaid.source(item.accessToken),new Date().toISOString());
 console.log(JSON.stringify({accounts:accounts.accounts.length,transactions:rows.length,baselineHistorical:rows.filter(x=>x.knownAtBaseline).length,syncCompleted:true}));

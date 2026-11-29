@@ -14,11 +14,11 @@ test('atomic cursor, pagination crash, durable answers, dedup, owner isolation a
   await db.query("INSERT INTO plaid_items(owner_id,id) VALUES('owner','item')");
   const ledger=new Ledger(db);
   const purchase={id:'p',amountCents:10000,currency:'USD',date:'2026-11-27',kind:'spending',pending:false};
-  let source={sync:async()=>({added:[purchase],modified:[],removed:[],nextCursor:'one',hasMore:false}),lastProviderUpdate:async()=>now};
+  let source={sync:async()=>({added:[purchase],modified:[],removed:[],nextCursor:'one',hasMore:false,historicalReady:true}),lastProviderUpdate:async()=>now};
   await ledger.sync('owner','item',source,now);
   assert.equal((await db.query('SELECT cursor FROM plaid_items')).rows[0].cursor,'one');
   assert.equal((await db.query('SELECT data FROM transactions')).rows[0].data.knownAtBaseline,true);
-  source={...source,sync:async(item,cursor)=>{if(cursor==='one')return{added:[{...purchase,id:'new'}],modified:[],removed:[],nextCursor:'two',hasMore:true};throw new Error('page_failed');}};
+  source={...source,sync:async(item,cursor)=>{if(cursor==='one')return{added:[{...purchase,id:'new'}],modified:[],removed:[],nextCursor:'two',hasMore:true,historicalReady:true};throw new Error('page_failed');}};
   await assert.rejects(()=>ledger.sync('owner','item',source,now),/page_failed/);
   assert.equal((await db.query('SELECT cursor FROM plaid_items')).rows[0].cursor,'one');
   assert.equal((await db.query('SELECT * FROM transactions')).rows.length,1);
@@ -26,9 +26,9 @@ test('atomic cursor, pagination crash, durable answers, dedup, owner isolation a
   const visited=[];
   source={...source,sync:async(item,cursor)=>{
     visited.push(cursor);
-    if(cursor==='one')return{added:[],modified:[],removed:[],nextCursor:'two',hasMore:true};
+    if(cursor==='one')return{added:[],modified:[],removed:[],nextCursor:'two',hasMore:true,historicalReady:true};
     if(mutations++===0)throw Object.assign(new Error('synthetic pagination mutation'),{code:'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION'});
-    return{added:[],modified:[],removed:[],nextCursor:'three',hasMore:false};
+    return{added:[],modified:[],removed:[],nextCursor:'three',hasMore:false,historicalReady:true};
   }};
   await ledger.sync('owner','item',source,now);
   assert.deepEqual(visited,['one','two','one','two']);

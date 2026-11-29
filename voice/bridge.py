@@ -28,11 +28,18 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     os.execve(sys.executable, [sys.executable, __file__], env)
 
 import voice_agent
+from lucius_diagnostics import call_metrics
 session = voice_agent.CallSession()
+phase='starting_media'
 try:
     session.start_lib()
-    if not session.place_call(answer_timeout=35):
-        emit({'event':'ended','reason':'unanswered'})
+    phase='dialing'
+    emit({'event':'dialing'})
+    if not session.place_call(answer_timeout=60):
+        status=None
+        try:status=session.call.getInfo().lastStatusCode
+        except Exception:pass
+        emit({'event':'ended','reason':'unanswered','sipStatus':status,'phase':phase})
     else:
         codec={}
         try:
@@ -41,6 +48,7 @@ try:
         except Exception:
             pass
         emit({'event':'connected',**codec})
+        phase='connected'
         for line in sys.stdin:
             command = json.loads(line)
             if command['action'] == 'end' or not session.connected:
@@ -49,13 +57,13 @@ try:
                 raise ValueError('invalid_command')
             if command.get('listen',False):
                 turn = session.speak_interruptible(command['text'],max_wait=15)
-                emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended'))})
+                emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended')),'interrupted':bool(turn.get('interrupted')),'media':call_metrics(getattr(session,'call',None))})
                 emit({'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended'))})
             else:
                 session.speak(command['text'])
-                emit({'event':'spoke','id':command['id'],'ended':session.disconnected})
+                emit({'event':'spoke','id':command['id'],'ended':session.disconnected,'interrupted':False,'media':call_metrics(getattr(session,'call',None))})
         emit({'event':'ended','reason':'finished'})
-except Exception:
-    emit({'event':'ended','reason':'voice_unavailable'})
+except Exception as error:
+    emit({'event':'ended','reason':'voice_unavailable','errorType':type(error).__name__,'phase':phase})
 finally:
     session.shutdown()

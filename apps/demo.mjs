@@ -12,7 +12,7 @@ await db.query("INSERT INTO owners(id) VALUES('synthetic-owner') ON CONFLICT DO 
 await db.query("INSERT INTO plaid_items(owner_id,id) VALUES('synthetic-owner','fixture') ON CONFLICT DO NOTHING");
 const ledger=new Ledger(db);
 const rows=await ledger.sync('synthetic-owner','fixture',{
-  sync:async()=>({added:[{id:'fixture-purchase',currency:'USD',amountCents:7200,date:'2026-11-27',pending:false,kind:'spending',category:'Groceries'}],modified:[],removed:[],nextCursor:'fixture-cursor',hasMore:false}),
+  sync:async()=>({added:[{id:'fixture-purchase',currency:'USD',amountCents:7200,date:'2026-11-27',pending:false,kind:'spending',category:'Groceries'}],modified:[],removed:[],nextCursor:'fixture-cursor',hasMore:false,historicalReady:true}),
   lastProviderUpdate:async()=> '2026-11-28T02:00:00Z',
 },'2026-11-28T03:00:00Z');
 await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES('synthetic-owner','fixture-question','open','What was the purchase for?') ON CONFLICT DO NOTHING");

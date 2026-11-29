@@ -1,10 +1,15 @@
 // Provider category is evidence, never permission to infer an ambiguous purpose.
 const everyday=new Set(['FOOD_AND_DRINK','GROCERIES','GENERAL_MERCHANDISE','GENERAL_SERVICES','ENTERTAINMENT','PERSONAL_CARE','MEDICAL','TRANSPORTATION','TRAVEL']);
-export function classifyTransaction(tx,{confirmedPurposes={}}={}){
+export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={}}={}){
  const purpose=confirmedPurposes[tx.id];
  if(purpose){
   if(!['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(purpose))throw Error('invalid_confirmed_purpose');
   return {...tx,kind:purpose,classification:{source:'owner',confirmed:true,needsReview:false}};
+ }
+ const matched=matchedPurposes[tx.id];
+ if(matched){
+  if(!['internal_transfer','credit_card_payment'].includes(matched))throw Error('invalid_matched_purpose');
+  return {...tx,kind:matched,classification:{source:'unique_owned_account_pair',confirmed:false,needsReview:false}};
  }
  const category=tx.raw?.personal_finance_category;
  const primary=category?.primary,detail=category?.detailed||'';
@@ -19,5 +24,5 @@ export function classifyTransaction(tx,{confirmedPurposes={}}={}){
 export function classificationCoverage(transactions){
  const active=transactions.filter(t=>!t.removed&&!t.pending);
  const unresolved=active.filter(t=>!t.classification||t.classification.needsReview);
- return {posted:active.length,unresolved:unresolved.length,complete:active.length>0&&unresolved.length===0};
+ return {posted:active.length,unresolved:unresolved.length,complete:unresolved.length===0};
 }

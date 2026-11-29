@@ -22,7 +22,7 @@ class CallSession:
             result=subprocess.run(['python3',str(pathlib.Path(__file__).with_name('bridge.py'))],input=commands,text=True,capture_output=True,env=env,timeout=5)
             self.assertEqual(result.returncode,0)
             events=[json.loads(line[7:]) for line in result.stdout.splitlines() if line.startswith('LUCIUS:')]
-            self.assertEqual([e['event'] for e in events],['connected','spoke','heard','spoke','ended'])
-            self.assertEqual(events[2]['text'],'Synthetic answer')
+            self.assertEqual([e['event'] for e in events],['dialing','connected','spoke','heard','spoke','ended'])
+            self.assertEqual(events[3]['text'],'Synthetic answer')
 
 if __name__=='__main__': unittest.main()

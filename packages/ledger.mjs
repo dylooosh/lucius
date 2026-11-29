@@ -9,10 +9,11 @@ export class Ledger {
     // Fetch outside the DB transaction, then compare original cursor under row lock.
     const original = (await this.db.query('SELECT * FROM plaid_items WHERE owner_id=$1 AND id=$2',[owner,item])).rows[0];
     if (!original) throw new Error('unknown_item');
-    let delta, cursor;
+    let delta, cursor, historicalReady;
     for (let restart=0; ; restart++) {
       delta = { added:[], modified:[], removed:[] };
       cursor = original.cursor;
+      historicalReady=false;
       let pages = 0;
       try {
         while (true) {
@@ -20,6 +21,7 @@ export class Ledger {
           if (++pages > 1000) throw new Error('sync_page_cap');
           delta.added.push(...page.added); delta.modified.push(...page.modified); delta.removed.push(...page.removed);
           cursor = page.nextCursor;
+          historicalReady=page.historicalReady===true;
           if (!page.hasMore) break;
         }
         break;
@@ -41,7 +43,7 @@ export class Ledger {
           ON CONFLICT(owner_id,item_id,id) DO UPDATE SET data=excluded.data,revision=transactions.revision+1 RETURNING revision`,[owner,item,row.id,row]);
         await tx.query('INSERT INTO transaction_versions VALUES($1,$2,$3,$4,$5,$6)',[owner,item,row.id,saved.rows[0].revision,row,observedAt]);
       }
-      await tx.query('UPDATE plaid_items SET cursor=$3, initialized=true,ingested_at=$4,provider_updated_at=$5,error_class=NULL WHERE owner_id=$1 AND id=$2',[owner,item,cursor,observedAt,providerUpdatedAt]);
+      await tx.query('UPDATE plaid_items SET cursor=$3, initialized=$6,ingested_at=$4,provider_updated_at=$5,error_class=NULL WHERE owner_id=$1 AND id=$2',[owner,item,cursor,observedAt,providerUpdatedAt,current.initialized||historicalReady]);
       return staged;
     });
   }

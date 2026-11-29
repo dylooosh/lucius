@@ -25,7 +25,7 @@ export class Plaid {
  async link(owner){return this.call('/link/token/create',{client_name:'Lucius',user:{client_user_id:owner},products:['transactions'],country_codes:['US'],language:'en'});}
  async exchange(publicToken){return this.call('/item/public_token/exchange',{public_token:publicToken});}
  source(accessToken){return {
-  sync:async(_item,cursor)=>{const p=await this.call('/transactions/sync',{access_token:accessToken,...(cursor?{cursor}:{}),count:500});if(!Array.isArray(p.added)||!Array.isArray(p.modified)||!Array.isArray(p.removed)||typeof p.next_cursor!=='string'||typeof p.has_more!=='boolean')throw failure('invalid_sync_page');return {added:p.added.map(normalizeTransaction),modified:p.modified.map(normalizeTransaction),removed:p.removed.map(x=>x.transaction_id),nextCursor:p.next_cursor,hasMore:p.has_more};},
+  sync:async(_item,cursor)=>{const p=await this.call('/transactions/sync',{access_token:accessToken,...(cursor?{cursor}:{}),count:500});if(!Array.isArray(p.added)||!Array.isArray(p.modified)||!Array.isArray(p.removed)||typeof p.next_cursor!=='string'||typeof p.has_more!=='boolean')throw failure('invalid_sync_page');return {added:p.added.map(normalizeTransaction),modified:p.modified.map(normalizeTransaction),removed:p.removed.map(x=>x.transaction_id),nextCursor:p.next_cursor,hasMore:p.has_more,historicalReady:p.transactions_update_status==='HISTORICAL_UPDATE_COMPLETE'};},
   lastProviderUpdate:async()=>{const p=await this.call('/item/get',{access_token:accessToken});return p.status?.transactions?.last_successful_update||null;}
  };}
 }

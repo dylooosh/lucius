@@ -47,7 +47,7 @@ For actual recovery, stop all old workers first, restore configuration and encry
 
 ## Speech
 
-Ringback is pinned to `dfadf47ef5f106079cb11d48daaa4da39825e140`. Build its documented Linux dependencies on ARM, apply `voice/ringback.patch`, and install `voice/lucius_capture.py` and `voice/lucius_tts.py` beside its `voice_agent.py`. Keep TLS certificate verification enabled. Configure the current public media address privately. Use the specified Norman model; no automatic voice replacement.
+Ringback is pinned to `dfadf47ef5f106079cb11d48daaa4da39825e140`. Build its documented Linux dependencies on ARM, apply `voice/ringback.patch`, and install `voice/lucius_capture.py`, `voice/lucius_tts.py`, `voice/lucius_audio.py` and `voice/lucius_diagnostics.py` beside its `voice_agent.py`. Keep TLS certificate verification enabled. Configure the current public media address privately. Use the specified Norman model; no automatic voice replacement.
 
 The voice bridge uses private pipes for configuration and transcripts. It runs as the dedicated runtime user. The conversation layer and question mutations are shared with text. A call test requires explicit owner readiness; `node apps/voice-call.mjs --approved-test` is an operator action for that approved test, not an autonomous retry command. Live calls remain gated separately.
 
