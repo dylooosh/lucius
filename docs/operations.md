@@ -54,3 +54,9 @@ The voice bridge uses private pipes for configuration and transcripts. It runs a
 ## Remaining gates
 
 Complete delivery/status callbacks and inactivity testing, real device conversation and interruption tests, verified financial account coverage and classifications, confirmed income/obligations, policy thresholds and quiet hours, richer month-end reconciliation, and an owner-approved check-in cutover. Keep existing owner automations until replacement validation and explicit transition approval.
+
+## Database and card-payment updates
+
+Run `npm run migrate` before installing code that reads new tables. Migrations run in version order under a database advisory lock and a transaction. Migration 002 adds `liability_snapshots` without rewriting source transactions. Normal bank sync reads Liabilities only when the existing Item reports explicit consent for that product. Add permission through Plaid Link update mode using the existing access token and `additional_consented_products`; do not exchange a new public token or create another Item for this update. Verify the installation remains on its approved free plan before enabling a new product.
+
+Card minimum due, statement balance, and next scheduled amount are separate evidence fields. A statement does not prove autopay. Cache observations retain their observation time; stale payment amounts are excluded from current reply tokens. Provider errors remain separate from successful transaction synchronization.

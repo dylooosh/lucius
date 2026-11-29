@@ -14,7 +14,7 @@ export class Plaid {
   Object.assign(this,{base:bases[environment],clientId,secret,request});
  }
  async call(path,body){
-  const allowed=['/link/token/create','/link/token/get','/item/public_token/exchange','/transactions/sync','/item/get','/accounts/get','/institutions/search','/institutions/get_by_id'];
+  const allowed=['/link/token/create','/link/token/get','/item/public_token/exchange','/transactions/sync','/item/get','/accounts/get','/institutions/search','/institutions/get_by_id','/liabilities/get'];
   if(!allowed.includes(path))throw failure('endpoint_not_allowed');
   let response;
   try{response=await this.request(this.base+path,{method:'POST',headers:{'content-type':'application/json','Plaid-Version':'2020-09-14'},body:JSON.stringify({...body,client_id:this.clientId,secret:this.secret}),redirect:'error',signal:AbortSignal.timeout(60000)});}catch{throw failure('plaid_unavailable');}

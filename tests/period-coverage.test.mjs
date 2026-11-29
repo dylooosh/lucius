@@ -1,7 +1,7 @@
 import test from'node:test';import assert from'node:assert/strict';import{readFile}from'node:fs/promises';import{PGlite}from'@electric-sql/pglite';import{planReply}from'../packages/conversation.mjs';
 test('Classification completeness follows the report month, while an absent account still blocks complete totals',async()=>{
  const db=new PGlite();try{
- await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../migrations/002_liabilities.sql',import.meta.url),'utf8'));
  await db.query('INSERT INTO owners(id,settings) VALUES($1,$2)',['owner',{spendingBudgetCents:253700,accountCoverageConfirmed:true}]);
  await db.exec("INSERT INTO plaid_items(owner_id,id,initialized,ingested_at,provider_updated_at) VALUES('owner','item',true,now(),now());INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES('owner','account','item','Synthetic account','{}')");
  const current={id:'current',accountId:'account',currency:'USD',date:'2026-11-12',amountCents:4321,merchant:'Synthetic cafe',pending:false,raw:{personal_finance_category:{primary:'FOOD_AND_DRINK',detailed:'FOOD_AND_DRINK_RESTAURANT',confidence_level:'HIGH'}}};

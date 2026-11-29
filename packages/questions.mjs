@@ -10,15 +10,26 @@ export async function ensureQuestions(db,owner,transactions,{now=new Date(),rule
  const date=localDate(now);
  for(const [key,text]of onboarding)await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3) ON CONFLICT DO NOTHING",[owner,'onboarding:'+key,text]);
  for(const tx of transactions){
-  if(tx.removed||tx.pending||!tx.classification?.needsReview||tx.amountCents<=0||!tx.date.startsWith(date.slice(0,7)))continue;
+  // Provider revisions, removals and owner annotations can settle an existing
+  // classification question without manufacturing an owner answer.
+  if(tx.removed||tx.pending||tx.classification?.needsReview===false){
+   await db.transaction(async t=>{
+    await t.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state IN ('open','deferred')",[owner,'purpose:'+tx.id]);
+    await t.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+tx.id]);
+    await t.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+tx.id]);
+   });
+   continue;
+  }
+  if(tx.removed||tx.pending||!tx.classification?.needsReview||tx.amountCents===0||!tx.date.startsWith(date.slice(0,7)))continue;
   const suppressed=rules.some(r=>!r.revoked_at&&day(r.effective_date)<=date&&r.definition.action==='suppress_routine_questions'&&r.definition.merchant===tx.merchant);
   if(suppressed)continue;
   const eventId='classification:'+tx.id,questionId='purpose:'+tx.id;
   // Stable identities prevent a known purchase from resurfacing after a retry or restart.
   await db.transaction(async t=>{
    await t.query("INSERT INTO events(owner_id,id,logical_key,severity,evidence) VALUES($1,$2,$2,'review',$3) ON CONFLICT DO NOTHING",[owner,eventId,{transactionId:tx.id,kind:'classification_review'}]);
-   await t.query("INSERT INTO questions(owner_id,id,event_id,state,text) VALUES($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING",[owner,questionId,eventId,`What was the ${money(tx.amountCents)} ${tx.merchant||'payment'} on ${tx.date} for?`]);
+   await t.query("INSERT INTO questions(owner_id,id,event_id,state,text) VALUES($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING",[owner,questionId,eventId,tx.amountCents<0?`What was the ${money(-tx.amountCents)} credit from ${tx.merchant||'an unknown source'} on ${tx.date}: income, a refund, or a transfer?`:`What was the ${money(tx.amountCents)} ${tx.merchant||'payment'} on ${tx.date} for?`]);
    await t.query("UPDATE questions SET state='open' WHERE owner_id=$1 AND id=$2 AND state='suppressed'",[owner,questionId]);
+   await t.query("UPDATE events SET status='open' WHERE owner_id=$1 AND id=$2 AND status='resolved'",[owner,eventId]);
   });
  }
  // Routine suppression does not change classification or suppress important/critical events.

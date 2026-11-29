@@ -1,3 +1,4 @@
+import{syncLiabilities}from'../packages/liabilities.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
 const config=await runtimeConfig();
 import{readFile}from'node:fs/promises';import{cents}from'../packages/finance.mjs';import pg from'pg';
@@ -19,6 +20,13 @@ await db.query('INSERT INTO balance_snapshots(owner_id,id,data) VALUES($1,$2,$3)
 }
 const rows=await ledger.sync(saved.ownerId,item.id,plaid.source(item.accessToken),new Date().toISOString());
 console.log(JSON.stringify({accounts:accounts.accounts.length,transactions:rows.length,baselineHistorical:rows.filter(x=>x.knownAtBaseline).length,syncCompleted:true}));
+try{
+ const liabilities=await syncLiabilities({db,plaid,owner:saved.ownerId,itemId:item.id,accessToken:item.accessToken});
+ if(liabilities.requiresConsent)await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,$2,'requires_consent',now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status='requires_consent',checked_at=now(),error_class=NULL",[saved.ownerId,'liabilities:'+item.id]);
+}catch(error){
+ await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,$2,'error',now(),$3) ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class=excluded.error_class",[saved.ownerId,'liabilities:'+item.id,error.code||'liabilities_unavailable']);
+}
+
 }
 await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'plaid','healthy',now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status='healthy',checked_at=now(),error_class=NULL",[saved.ownerId]);
 }catch(e){

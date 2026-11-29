@@ -9,3 +9,9 @@ test('Replies render only available named amounts and cannot invent a completed 
  assert.throws(()=>renderReply('Saved your change.',refs),/uncommitted/);
  assert.throws(()=>renderReply('Saved your answer.',refs,{intent:{type:'answer_question'}}),/uncommitted/);
 });
+test('Stale card payment fields cannot be rendered as current amounts',()=>{
+ const facts={budgetCents:100000,complete:false};
+ const refs=replyFacts({facts,liabilities:[{accountId:'card',minimumPaymentCents:3000,statementBalanceCents:61500,nextPaymentDueDate:'2026-12-10',stale:false},{accountId:'old',minimumPaymentCents:9000,stale:true}]});
+ assert.equal(renderReply('Minimum {{liability.card.minimum}}; statement {{liability.card.statementBalance}}; due {{liability.card.dueDate}}.',refs),'Minimum $30.00; statement $615.00; due 2026-12-10.');
+ assert.throws(()=>renderReply('Minimum {{liability.old.minimum}}.',refs),/unknown_fact/);
+});

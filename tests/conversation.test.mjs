@@ -1,7 +1,7 @@
 import test from'node:test';import assert from'node:assert/strict';import{readFile}from'node:fs/promises';import{PGlite}from'@electric-sql/pglite';
 import{Ledger}from'../packages/ledger.mjs';import{planReply,commitReply}from'../packages/conversation.mjs';import{ensureQuestions}from'../packages/questions.mjs';import{classifyTransaction}from'../packages/classification.mjs';import{localDate}from'../packages/finance.mjs';
 test('A transaction answer changes canonical classification across conversations; routine rules are reversible and never classify money',async()=>{
- const db=new PGlite();await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+ const db=new PGlite();await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../migrations/002_liabilities.sql',import.meta.url),'utf8'));
  const settings={spendingBudgetCents:253700,monthlyAllocationCents:{rent:123900}};
  await db.query('INSERT INTO owners(id,settings) VALUES($1,$2)',['owner',settings]);await db.query("INSERT INTO plaid_items(owner_id,id,initialized,ingested_at,provider_updated_at) VALUES('owner','item',true,now(),now())");
  const tx={id:'tx',date:localDate(new Date()),merchant:'Example Cash',amountCents:9000,pending:false,currency:'USD'};
@@ -25,7 +25,7 @@ test('A transaction answer changes canonical classification across conversations
 
 test('A classification commit never delivers financial facts computed before that commit',async()=>{
  const db=new PGlite();try{
- await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../migrations/002_liabilities.sql',import.meta.url),'utf8'));
  await db.query("INSERT INTO owners(id,settings) VALUES('owner','{}')");
  await db.query("INSERT INTO plaid_items(owner_id,id) VALUES('owner','item')");
  const tx={id:'tx',date:localDate(new Date()),merchant:'Synthetic merchant',amountCents:9000,pending:false,currency:'USD'};

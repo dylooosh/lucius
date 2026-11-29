@@ -40,10 +40,10 @@ test('Pacific month boundaries, leap month and DST',()=>{
   assert.equal(reportKey('daily','2026-12-01T07:59:00Z'),'daily:2026-11-30');
 });
 test('cash flow requires confirmed data',()=>{
-  const input={balanceCents:100000,balanceKnown:true,obligations:[{date:'2026-11-28',amountCents:62000,confirmed:true}],income:[],through:'2026-11-28',proposedTransferCents:50000};
-  assert.deepEqual(forecast(input),{certain:true,availableCents:38000,afterTransferCents:-12000});
+  const input={balanceCents:100000,balanceKnown:true,balanceDate:'2026-11-27',coverageConfirmed:true,obligations:[{id:'card',date:'2026-11-28',amountCents:62000,confirmed:true,includedInBalance:false}],income:[],through:'2026-11-28',proposedTransferCents:50000};
+  assert.equal(forecast(input).availableCents,38000);assert.equal(forecast(input).afterTransferCents,-12000);assert.equal(forecast(input).lowestAfterTransferCents,-12000);
   assert.equal(forecast({...input,balanceKnown:false}).certain,false);
-  assert.equal(forecast({...input,income:[{date:'2026-11-28',confirmed:true,amountCents:80000}]}).afterTransferCents,68000);
+  assert.equal(forecast({...input,income:[{id:'pay',date:'2026-11-28',confirmed:true,includedInBalance:false,amountCents:80000}]}).afterTransferCents,68000);
 });
 test('only allowed intents and current owned IDs',()=>{
   const context={version:2,expectedVersion:2,questionIds:['q'],transactionIds:['t'],eventIds:['e']};

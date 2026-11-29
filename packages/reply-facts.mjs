@@ -1,7 +1,13 @@
 import {money} from './finance.mjs';
 // Monetary prose is rendered from named ledger facts; model arithmetic is rejected.
-export function replyFacts({allocation,facts}) {
+export function replyFacts({allocation,facts,liabilities=[]}) {
  const refs={};
+ for(const liability of liabilities.filter(l=>!l.stale)){
+  const prefix='liability.'+liability.accountId+'.';
+  for(const [field,key]of [['minimumPaymentCents','minimum'],['statementBalanceCents','statementBalance'],['nextPaymentCents','nextPayment']])if(liability[field]!=null)refs[prefix+key]=money(liability[field]);
+  if(liability.nextPaymentDueDate)refs[prefix+'dueDate']=liability.nextPaymentDueDate;
+ }
+
  for(const [key,value] of Object.entries(allocation||{}))refs['allocation.'+key]=money(value);
  refs['budget']=money(facts.budgetCents);
  if(facts.complete){

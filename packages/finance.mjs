@@ -73,10 +73,36 @@ export function renderDaily(facts, questions = []) {
   bubbles.push(questions.length ? questions.map(q=>q.text).join('\n') : 'No questions today.');
   return bubbles;
 }
-export function forecast({ balanceCents, balanceKnown, obligations, income, through, proposedTransferCents = 0 }) {
-  if (!balanceKnown || obligations.some(o=>!o.confirmed || !o.date || o.amountCents == null)) return { certain:false, reason:'missing_balance_or_obligation' };
-  let availableCents = assertCents(balanceCents);
-  for (const o of obligations.filter(o=>o.date<=through)) availableCents -= assertCents(o.amountCents);
-  for (const i of income.filter(i=>i.confirmed && i.date<=through)) availableCents += assertCents(i.amountCents);
-  return { certain:true, availableCents, afterTransferCents:availableCents-assertCents(proposedTransferCents) };
+export function forecast({ balanceCents, balanceKnown, balanceDate, coverageConfirmed=false, obligations, income, through, proposedTransferCents=0, proposedTransferDate=balanceDate }) {
+  if(!balanceKnown||!coverageConfirmed)return {certain:false,reason:'missing_balance_or_schedule_coverage'};
+  try{monthWindow(balanceDate);monthWindow(through);monthWindow(proposedTransferDate);}catch{return {certain:false,reason:'missing_or_invalid_date'};}
+  if(through<balanceDate||proposedTransferDate<balanceDate||proposedTransferDate>through)return {certain:false,reason:'invalid_forecast_window'};
+  assertCents(balanceCents);assertCents(proposedTransferCents);
+  if(proposedTransferCents<0)throw Error('negative_transfer');
+  const events=[];
+  for(const [kind,entries]of [['obligation',obligations],['income',income]]){
+    if(!Array.isArray(entries))return {certain:false,reason:'missing_schedule'};
+    const seen=new Set();
+    for(const entry of entries){
+      try{monthWindow(entry.date);}catch{return {certain:false,reason:'missing_or_invalid_payment_date'};}
+      if(entry.date<balanceDate||entry.date>through)continue;
+      if(!entry.confirmed||!entry.id||seen.has(entry.id)||typeof entry.includedInBalance!=='boolean'||!Number.isSafeInteger(entry.amountCents)||entry.amountCents<0)return {certain:false,reason:'unconfirmed_or_ambiguous_payment'};
+      seen.add(entry.id);
+      if(!entry.includedInBalance)events.push({date:entry.date,id:entry.id,kind,deltaCents:kind==='income'?entry.amountCents:-entry.amountCents});
+    }
+  }
+  // Unknown intraday ordering must never let a later paycheck hide an earlier
+  // debit. The proposed transfer is advice only, represented in a second path.
+  if(proposedTransferCents)events.push({date:proposedTransferDate,id:'scenario-transfer',kind:'proposed_transfer',deltaCents:-proposedTransferCents});
+  events.sort((a,b)=>a.date.localeCompare(b.date)||(a.deltaCents>0)-(b.deltaCents>0)||a.id.localeCompare(b.id));
+  let availableCents=balanceCents,afterTransferCents=balanceCents,lowestCents=balanceCents,lowestAfterTransferCents=balanceCents,lowestDate=balanceDate,lowestAfterTransferDate=balanceDate;
+  const timeline=[];
+  for(const event of events){
+    if(event.kind!=='proposed_transfer')availableCents=assertCents(availableCents+event.deltaCents);
+    afterTransferCents=assertCents(afterTransferCents+event.deltaCents);
+    if(availableCents<lowestCents){lowestCents=availableCents;lowestDate=event.date;}
+    if(afterTransferCents<lowestAfterTransferCents){lowestAfterTransferCents=afterTransferCents;lowestAfterTransferDate=event.date;}
+    timeline.push({...event,availableCents,afterTransferCents});
+  }
+  return {certain:true,availableCents,afterTransferCents,lowestCents,lowestDate,lowestAfterTransferCents,lowestAfterTransferDate,ordering:'debits_before_income_on_same_day',timeline};
 }
