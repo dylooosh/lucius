@@ -14,15 +14,22 @@ export function canDial({ consent, aiAvailable, quiet, allowQuietBypass, severit
 export function validateIntent(intent, context) {
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
   const keys = {
-    answer_question: ['type','questionId','answer'],
+    answer_question: ['type','questionId','answer','purpose','coverageComplete'],
     annotate_transaction: ['type','transactionId','purpose'],
     defer_questions: ['type','questionIds','until'],
     acknowledge_event: ['type','eventId'],
     propose_budget: ['type','budgetCents','effectiveDate'],
+    save_routine_rule: ['type','merchant','effectiveDate'],
+    revoke_rule: ['type','ruleId'],
+    stop_calls: ['type'],
   }[intent.type];
   if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
   if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
+  if (intent.purpose!==undefined && !['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(intent.purpose)) throw new Error('invalid_purpose');
+  if(intent.coverageComplete!==undefined&&(intent.questionId!=='onboarding:account-coverage'||typeof intent.coverageComplete!=='boolean'))throw Error('invalid_coverage_confirmation');
+  if (intent.type==='save_routine_rule' && (typeof intent.merchant!=='string'||!context.merchants?.includes(intent.merchant)||!/^\d{4}-\d{2}-\d{2}$/.test(intent.effectiveDate||'')||Number.isNaN(Date.parse(intent.effectiveDate)))) throw new Error('invalid_rule');
+  if (intent.type==='revoke_rule' && !context.ruleIds?.includes(intent.ruleId)) throw new Error('invalid_rule');
   if (intent.type === 'annotate_transaction' && (!context.transactionIds.includes(intent.transactionId) || typeof intent.purpose !== 'string' || !intent.purpose.trim() || intent.purpose.length>300)) throw new Error('invalid_transaction');
   if (intent.type === 'acknowledge_event' && !context.eventIds.includes(intent.eventId)) throw new Error('invalid_event');
   if (intent.type === 'propose_budget' && (!Number.isSafeInteger(intent.budgetCents) || intent.budgetCents<0 || !/^\d{4}-\d{2}-01$/.test(intent.effectiveDate || ''))) throw new Error('invalid_budget');

@@ -1,0 +1,15 @@
+# Voice integration
+
+Original bridge, capture and synthesis adapters are Lucius source. `ringback.patch` modifies Apache-2.0 Ringback, pinned to `dfadf47ef5f106079cb11d48daaa4da39825e140`; its license is retained in `RINGBACK-LICENSE`. Modifications enable TLS verification, explicit media addressing, single-pass endpoint detection, silence rejection and persistent Norman synthesis.
+
+Install dependencies according to the reviewed upstream [Linux instructions](https://github.com/mohitbadwal/ringback/blob/dfadf47ef5f106079cb11d48daaa4da39825e140/docs/SETUP_LINUX.md). The bridge expects pjproject 2.17, whisper.cpp, ffmpeg and Piper under `/var/lib/lucius/voice-build`; it is not a complete portable installer. Piper and all other dependencies retain their own licenses. Piper's current implementation is GPL-3.0; separately installed packages are not relicensed by Lucius's MIT license.
+
+Selected speech model: `en_US-norman-medium`, 22,050 Hz. The upstream [model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/norman/medium/MODEL_CARD) identifies its training-source provenance. Verify downloaded artifacts rather than silently accepting another voice.
+
+- Norman ONNX SHA256: `b9739443232a80a59c7d18810dd856899bf16a7964725f5ab81ea49b1351cb71`
+- Norman JSON SHA256: `6c2db7f558a4a8deb9fe822583c1c5105f6c4e834dd0f9de8ad17a888ee9fe1d`
+- Whisper tiny.en SHA256: `921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f`
+
+`python3 -m unittest discover -s voice -p 'test*.py'` runs synthetic endpoint and IPC checks without calling anyone. These do not establish actual phone, SIP, microphone or speech quality readiness.
+
+Audio preferences put available Opus and G.722 ahead of legacy codecs without removing compatible fallbacks. Norman is played at its native sample rate; the conference bridge retains the proven 16 kHz speech-capture path and uses its highest-quality resampler. Each device test must record the actually negotiated codec; configuration alone does not prove what the phone used.

@@ -1,0 +1,13 @@
+[Unit]
+Description=Encrypt Lucius owner recovery export
+After=postgresql.service
+[Service]
+Type=oneshot
+ExecStart=/opt/lucius/scripts/backup.sh
+UMask=0077
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lucius-backups /run
+NoNewPrivileges=true
+TimeoutStartSec=180

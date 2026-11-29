@@ -4,5 +4,9 @@ node_modules/
 *.pem
 credentials/
 data/
+__pycache__/
+*.pyc
+*.sealed
+owner.json
 docs/siwc-local-result.json
 vendor/siwc-local/dist/

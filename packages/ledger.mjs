@@ -45,17 +45,37 @@ export class Ledger {
       return staged;
     });
   }
-  async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent }) {
+  async applyStoredIntent({owner,messageId,expectedVersion,intent,ackPayload}) {
+    const message=(await this.db.query("SELECT * FROM messages WHERE owner_id=$1 AND id=$2 AND direction='inbound'",[owner,messageId])).rows[0];
+    if(!message)throw new Error('unknown_inbound_message');
+    return this.applyIntent({owner,messageId,providerKey:message.provider_key,channel:message.channel,content:message.content,expectedVersion,intent,stored:true,ackPayload});
+  }
+  async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent, stored=false, ackPayload }) {
     return this.db.transaction(async tx=>{
       const ownerRow = (await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
       if (!ownerRow) throw new Error('unknown_owner');
+      if(stored){
+        const existing=(await tx.query("SELECT id FROM messages WHERE owner_id=$1 AND id=$2 AND provider_key=$3 AND direction='inbound'",[owner,messageId,providerKey])).rows;
+        if(!existing.length)throw new Error('unknown_inbound_message');
+        if((await tx.query('SELECT id FROM outbox WHERE owner_id=$1 AND key=$2',[owner,`ack:${providerKey}`])).rows.length)return {duplicate:true};
+      } else {
       const inserted = await tx.query(`INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,$4,'inbound',$5) ON CONFLICT(owner_id,provider_key) DO NOTHING RETURNING id`,[owner,messageId,providerKey,channel,content]);
       if (!inserted.rows.length) return {duplicate:true};
+      }
       const questionIds = (await tx.query("SELECT id FROM questions WHERE owner_id=$1 AND state IN ('open','deferred')",[owner])).rows.map(r=>r.id);
       const transactionIds = (await tx.query('SELECT id FROM transactions WHERE owner_id=$1',[owner])).rows.map(r=>r.id);
       const eventIds = (await tx.query("SELECT id FROM events WHERE owner_id=$1 AND status='open'",[owner])).rows.map(r=>r.id);
-      validateIntent(intent,{version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds});
+      const merchants=(await tx.query("SELECT DISTINCT data->>'merchant' AS merchant FROM transactions WHERE owner_id=$1",[owner])).rows.map(r=>r.merchant);
+      const ruleIds=(await tx.query('SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner])).rows.map(r=>r.id);
+      validateIntent(intent,{version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds});
       if (intent.type === 'answer_question') {
+        if(intent.coverageComplete!==undefined)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{accountCoverageConfirmed}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.coverageComplete)]);
+        if(intent.purpose){
+          const evidence=(await tx.query('SELECT e.evidence FROM questions q JOIN events e ON e.owner_id=q.owner_id AND e.id=q.event_id WHERE q.owner_id=$1 AND q.id=$2',[owner,intent.questionId])).rows[0]?.evidence;
+          const transactionId=evidence?.transactionId;
+          if(!transactionId||(await tx.query('SELECT id FROM transactions WHERE owner_id=$1 AND id=$2',[owner,transactionId])).rows.length!==1)throw Error('question_has_no_transaction');
+          await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,transactionId,intent.purpose,messageId,expectedVersion+1]);
+        }
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,intent.questionId,intent.answer]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
       } else if (intent.type === 'defer_questions') {
@@ -74,11 +94,22 @@ export class Ledger {
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
         await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
+      } else if(intent.type==='save_routine_rule'){
+        const ruleId=id(),definition={merchant:intent.merchant,action:'suppress_routine_questions',criticalEventsUnaffected:true,sourceMessage:messageId};
+        await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5)',[owner,ruleId,expectedVersion+1,definition,intent.effectiveDate]);
+        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
+      } else if(intent.type==='revoke_rule'){
+        await tx.query('UPDATE rules SET revoked_at=now(),version=$3 WHERE owner_id=$1 AND id=$2',[owner,intent.ruleId,expectedVersion+1]);
+        const definition=(await tx.query('SELECT definition FROM rules WHERE owner_id=$1 AND id=$2',[owner,intent.ruleId])).rows[0].definition;
+        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,intent.ruleId,expectedVersion+1,{...definition,revoked:true,sourceMessage:messageId}]);
+      } else if(intent.type==='stop_calls'){
+        await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{callsOptOut}','true'::jsonb) WHERE id=$1",[owner]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind='call' AND state IN ('queued','running')",[owner]);
       }
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
       const outcome = {saved:true, version:expectedVersion+1, type:intent.type, requiresConfirmation:intent.type==='propose_budget'};
-      await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,$4,$5)",[owner,id(),`ack:${providerKey}`,channel,outcome]);
+      await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,$4,$5)",[owner,id(),`ack:${providerKey}`,channel,ackPayload||outcome]);
       return outcome;
     });
   }

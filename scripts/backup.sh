@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+umask 077
+exec 9>/run/lucius-backup.lock
+flock -n 9 || exit 0
+stage=$(mktemp -d /var/lib/lucius-backups/staging.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT INT TERM
+chmod 700 "$stage"
+runuser -u postgres -- pg_dump -Fc lucius > "$stage/database.dump"
+tar -C / -cf "$stage/credentials.tar" etc/lucius var/lib/lucius/auth var/lib/lucius/bank-auth var/lib/lucius/sip-auth var/lib/lucius/.linq var/lib/lucius/host-id
+tar -C "$stage" -cf "$stage/backup.tar" database.dump credentials.tar
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+/usr/local/bin/node /opt/lucius/scripts/backup-crypto.mjs encrypt "$stage/backup.tar" "/var/lib/lucius-backups/$stamp.sealed" /etc/lucius/backup-public.pem
+ln -sfn "$stamp.sealed" /var/lib/lucius-backups/latest.sealed
+runuser -u postgres -- psql -d lucius -v ON_ERROR_STOP=1 -q -c "INSERT INTO provider_health(owner_id,provider,status,checked_at) SELECT id,'backup','encrypted_local_export',now() FROM owners ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,error_class=NULL"
+find /var/lib/lucius-backups -maxdepth 1 -name '*.sealed' -type f -mtime +7 -delete

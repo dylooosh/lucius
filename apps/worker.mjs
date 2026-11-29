@@ -1,0 +1,40 @@
+import{runtimeConfig}from'../packages/runtime-config.mjs';
+const config=await runtimeConfig();
+import{planReply,commitReply}from'../packages/conversation.mjs';
+import{readFile}from'node:fs/promises';import{randomUUID}from'node:crypto';import{execFile}from'node:child_process';import{promisify}from'node:util';import pg from'pg';
+import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{localDate}from'../packages/finance.mjs';import{scheduleReports,persistReport}from'../packages/reports.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
+const run=promisify(execFile),pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db);
+const lock=await pool.connect();const locked=(await lock.query('SELECT pg_try_advisory_lock(719342) AS locked')).rows[0].locked;if(!locked){lock.release();await pool.end();process.exit(0);}
+const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/etc/lucius/credential.key'));
+const chat=config.chatId;
+try{
+ const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');const owner=owners[0];
+ await recoverInterruptedSends(db);
+ await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString());
+ if(job){
+ if(!['daily','month-end','inbound_text'].includes(job.kind))throw Error('unsupported_job');
+ let message='Write the scheduled '+job.kind+' check-in.';
+ if(job.kind==='inbound_text'){
+ const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
+ if(/^connect lucius$/i.test(message.trim())){await ledger.finish(job);message=null;}
+ if(message&&/\b(?:stop calling|do not call|don['’]t call|no more calls)\b/i.test(message)){
+  await ledger.applyStoredIntent({owner:owner.id,messageId:job.payload.messageId,expectedVersion:Number(owner.version),intent:{type:'stop_calls'},ackPayload:{bubbles:['Calls are off.']}});
+  await ledger.finish(job);message=null;
+ }
+ }
+ if(message){
+ const {reply,intent,facts}=await planReply({db,owner,auth,message,reportDate:job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):undefined});
+ if(job.kind==='inbound_text'){
+ await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,intent});
+ }
+ else await persistReport(db,{owner:owner.id,key:job.key,facts,bubbles:[reply],now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true});
+ await ledger.finish(job);
+ }
+ }
+ const transport={send:async({payload})=>{
+ if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
+ const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
+ }};
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies});if(!delivery.empty)console.log(JSON.stringify(delivery));
+}catch(e){console.log(JSON.stringify({held:true,error:e.code||'runtime_unavailable'}));process.exitCode=1;}finally{await lock.query('SELECT pg_advisory_unlock(719342)');lock.release();await pool.end();}

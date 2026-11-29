@@ -1,0 +1,16 @@
+[Unit]
+Description=Lucius durable conversation worker
+After=postgresql.service network-online.target lucius-message-receiver.service
+[Service]
+Type=oneshot
+User=lucius
+Group=lucius
+WorkingDirectory=/opt/lucius
+ExecStart=/usr/local/bin/node /opt/lucius/apps/worker.mjs
+TimeoutStartSec=240
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lucius
+UMask=0077

@@ -1,0 +1,9 @@
+[Unit]
+Description=Process Lucius owner messages continuously
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=10s
+AccuracySec=1s
+Unit=lucius-worker.service
+[Install]
+WantedBy=timers.target

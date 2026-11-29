@@ -1,0 +1,135 @@
+--- a/voice_agent.py
++++ b/voice_agent.py
+@@ -146,11 +146,7 @@
+     return min(max(base, noise_floor * factor), RMS_CAP)
+ 
+ 
+-def _tts_to_wav(text: str) -> str:
+-    """Render text -> 16 kHz mono 16-bit WAV (pjsua2 resamples as needed). Engine is
+-    Piper by default, falling back to the OS-native voice; see platform_compat."""
+-    wav = tempfile.mktemp(suffix=".wav")
+-    return synthesize_to_wav(text, wav)
++from lucius_tts import tts_to_wav as _tts_to_wav
+ 
+ 
+ def _wav_duration(path: str) -> float:
+@@ -398,79 +394,7 @@
+         return _transcribe(wav)
+ 
+ 
+-def _capture_turn(snapshot_fn, is_disconnected, max_sec: float = 15.0,
+-                  start_timeout: float = START_TIMEOUT, end_silence: float = END_SILENCE,
+-                  energy_fn=None, end_rms: float = LISTEN_END_RMS,
+-                  stats: dict | None = None) -> str:
+-    """The streaming capture turn-loop, with NO pjsua2/SIP dependency so it can be
+-    unit-tested with a file-fed audio source (see tests/test_capture.py).
+-
+-      snapshot_fn()    -> valid-header WAV path of audio captured so far, or "".
+-      energy_fn()      -> tail RMS of the near-end (the robust "still talking?" signal).
+-      is_disconnected()-> True if the call dropped (bail at once; returns None).
+-      stats            -> optional dict, filled with the turn's diagnostics (exit reason,
+-                          rms_max vs threshold, voiced/total polls, ...) so the caller can
+-                          log ONE line that says WHY a turn came back silent.
+-
+-    The user counts as VOICED on a given poll if the near-end energy is above `end_rms` OR
+-    a new word appeared. End-of-turn is then:
+-      - BEFORE any voice: wait up to `start_timeout` (a thinking pause must not end it) -> "",
+-      - AFTER voice: end `end_silence` after voice stops (energy fell silent AND no new words).
+-    Energy — not transcript text — drives the endpoint, because whisper re-words the same
+-    noisy clip every poll (held the turn open ~15s) and word-count plateaus chop real speech.
+-    Returns the streamed transcript; the final re-transcribe is the caller's job.
+-    """
+-    start = time.time()
+-    text = ""
+-    max_words = 0
+-    last_voice = None         # elapsed time we last saw speech energy or a new word
+-    last_check = 0.0
+-    polls = voiced_polls = snaps = 0
+-    rms_max = 0.0
+-    exit_reason = "max_sec"
+-
+-    def _fill():
+-        if stats is not None:
+-            stats.update(exit=exit_reason, dur=time.time() - start, rms_max=rms_max,
+-                         thresh=end_rms, polls=polls, voiced_polls=voiced_polls,
+-                         snaps=snaps, words=max_words)
+-
+-    while time.time() - start < max_sec:
+-        time.sleep(0.1)
+-        if is_disconnected():
+-            exit_reason = "hangup"
+-            _fill()
+-            return None
+-        el = time.time() - start
+-        polls += 1
+-        rms = energy_fn() if energy_fn is not None else 0.0           # checked every poll
+-        rms_max = max(rms_max, rms)
+-        voiced = energy_fn is not None and rms > end_rms
+-        if el >= 0.5 and (el - last_check) >= 0.3:                    # transcribe ~3x/sec
+-            last_check = el
+-            snap = snapshot_fn()
+-            t = _transcribe_stream(snap) if snap else ""   # already hallucination-filtered
+-            if snap:
+-                snaps += 1
+-                _rm(snap)
+-            if t:
+-                text = t
+-                wc = len(t.split())
+-                if wc > max_words:           # genuinely new words also count as voiced
+-                    max_words = wc
+-                    voiced = True
+-        if voiced:
+-            voiced_polls += 1
+-            last_voice = el
+-        if last_voice is None:
+-            if el >= start_timeout:
+-                exit_reason = "start_timeout"
+-                break                         # never started speaking -> ""
+-        elif (el - last_voice) >= end_silence:
+-            exit_reason = "end_silence"
+-            break                             # voice stopped for end_silence -> end turn
+-    _fill()
+-    return text
++from lucius_capture import capture_turn as _capture_turn
+ 
+ 
+ def _listen_summary(st: dict, wav_bytes: int, result: str, hangup: bool = False) -> None:
+@@ -623,14 +547,18 @@
+         if _stun:
+             cfg.uaConfig.stunServer.append(_stun)
+             print(f"[ringback] STUN enabled: {_stun}", file=sys.stderr, flush=True)
++        from lucius_audio import configure_media, prefer_wideband
++        configure_media(cfg)
+         self.ep.libInit(cfg)
+ 
+         self.ep.transportCreate(pj.PJSIP_TRANSPORT_UDP, pj.TransportConfig())
+         tls = pj.TransportConfig()
+-        tls.tlsConfig.verifyServer = False
++        tls.tlsConfig.verifyServer = True
++        tls.tlsConfig.CaListFile = "/etc/ssl/certs/ca-certificates.crt"
+         tls.tlsConfig.method = pj.PJSIP_TLSV1_2_METHOD
+         self.ep.transportCreate(pj.PJSIP_TRANSPORT_TLS, tls)
+         self.ep.libStart()
++        prefer_wideband(self.ep)
+         # We never use the local sound card — all media is file<->call(RTP). On headless
+         # Linux / containers we force a NULL audio device so pjsua2 never needs a real one
+         # (this is what lets the engine run fully headless). On macOS we KEEP the existing,
+@@ -646,6 +574,8 @@
+                 print(f"[ringback] setNullDev() failed: {e}", file=sys.stderr)
+ 
+         acfg = pj.AccountConfig()
++        acfg.natConfig.iceEnabled = False
++        acfg.mediaConfig.transportConfig.publicAddress = os.environ.get("VOICE_PUBLIC_IP", "")
+         # add the caller-ID display name to the From header if configured
+         acfg.idUri = f'"{SIP_DISPLAY_NAME}" <{SIP_ID}>' if SIP_DISPLAY_NAME else SIP_ID
+         acfg.regConfig.registrarUri = ""    # do NOT register (avoids self-call fork)
+@@ -750,6 +680,9 @@
+             wav_bytes = 0
+         if text is None or self.disconnected:    # hang-up mid-turn
+             _listen_summary(st, wav_bytes, "", hangup=True)
++            _rm(rec_wav)
++            return ""
++        if st.get("voiced_polls",0) == 0:
+             _rm(rec_wav)
+             return ""
+         snap = _wav_snapshot(rec_wav)            # full audio with a correct header

@@ -1,0 +1,9 @@
+{
+  "chatId": "REPLACE_WITH_OWNER_CHAT_ID",
+  "phone": "+15550000123",
+  "liveReplies": false,
+  "scheduledReports": false,
+  "liveCalls": false,
+  "sipCallee": "sip:REPLACE@sip.linphone.org",
+  "publicIp": "REPLACE_WITH_VM_PUBLIC_IP"
+}

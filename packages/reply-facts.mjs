@@ -1,0 +1,38 @@
+import {money} from './finance.mjs';
+// Monetary prose is rendered from named ledger facts; model arithmetic is rejected.
+export function replyFacts({allocation,facts}) {
+ const refs={};
+ for(const [key,value] of Object.entries(allocation||{}))refs['allocation.'+key]=money(value);
+ refs['budget']=money(facts.budgetCents);
+ if(facts.complete){
+  refs.spending=money(facts.spentCents);refs.remaining=money(facts.remainingCents);
+  refs.consumed=facts.consumedBps===null?'unknown':`${(facts.consumedBps/100).toFixed(1)}%`;
+  refs.calendar=`${(facts.elapsedBps/100).toFixed(1)}%`;
+ }
+ return refs;
+}
+export function renderReply(template,refs,{intent=null}={}){
+ if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
+ if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
+ if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(template))throw Error('uncommitted_claim');
+ const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
+ if(questions.length>1||template.replace(/\{\{[^{}]+\}\}/g,'').includes('?'))throw Error('untracked_question');
+ const rendered=template.replace(/\{\{([^{}]+)\}\}/g,(_,key)=>{
+  if(!Object.hasOwn(refs,key))throw Error('unknown_fact_reference');return refs[key];
+ });
+ if(/[{}]/.test(rendered))throw Error('invalid_fact_reference');
+ return rendered;
+}
+export function committedAcknowledgement(intent,{channel='text'}={}){
+ if(channel==='voice'&&['answer_question','annotate_transaction'].includes(intent.type))return "All right, I've got that.";
+ return {
+  answer_question:'Saved your answer.',
+  annotate_transaction:'Saved the transaction note.',
+  defer_questions:'Deferred those questions. They remain unresolved.',
+  acknowledge_event:'Acknowledged.',
+  propose_budget:'Saved a budget proposal. It requires private confirmation before it takes effect.',
+  save_routine_rule:'Saved the routine-question rule. Critical alerts are unaffected.',
+  revoke_rule:'Revoked the rule.',
+  stop_calls:'Calls are off.',
+ }[intent.type]||'Saved.';
+}

@@ -1,0 +1,16 @@
+[Unit]
+Description=Recover missed Lucius owner messages
+After=postgresql.service network-online.target
+[Service]
+Type=oneshot
+User=lucius
+Group=lucius
+WorkingDirectory=/opt/lucius
+ExecStart=/usr/local/bin/node /opt/lucius/scripts/ingest-messages.mjs
+TimeoutStartSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lucius
+UMask=0077

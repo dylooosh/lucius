@@ -1,0 +1,19 @@
+[Unit]
+Description=Lucius private owner status
+After=postgresql.service
+Requires=postgresql.service
+[Service]
+User=lucius
+Group=lucius
+WorkingDirectory=/opt/lucius
+EnvironmentFile=/etc/lucius/runtime.env
+ExecStart=/usr/local/bin/node /opt/lucius/apps/server.mjs
+Restart=on-failure
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lucius
+UMask=0077
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh Lucius bank ledger four times daily
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15:00 UTC
+Persistent=true
+RandomizedDelaySec=180
+[Install]
+WantedBy=timers.target

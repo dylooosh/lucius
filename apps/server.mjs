@@ -12,6 +12,11 @@ http.createServer(async(req,res)=>{
   if (req.method!=='GET' || req.url!=='/status') {res.writeHead(404);res.end('{"error":"not_available"}');return;}
   try {
     const counts=await db.query('SELECT state,count(*)::integer AS count FROM jobs GROUP BY state');
-    res.end(JSON.stringify({mode:'private-development',liveOutbound:false,cloudAuthApproved:false,jobs:counts.rows}));
+    const health=await db.query('SELECT provider,status,checked_at,error_class FROM provider_health');
+    const outbox=await db.query('SELECT state,count(*)::integer AS count FROM outbox GROUP BY state');
+    const items=await db.query('SELECT initialized,ingested_at,provider_updated_at,error_class FROM plaid_items');
+    const questions=await db.query('SELECT state,count(*)::integer AS count FROM questions GROUP BY state');
+    const held=await db.query("SELECT count(*)::integer AS count FROM jobs WHERE state='running' AND attempts>=5 AND lease_until<now()");
+    res.end(JSON.stringify({mode:'private-partial-deployment',jobs:counts.rows,heldJobs:held.rows[0].count,outbox:outbox.rows,providers:health.rows,bankFreshness:items.rows,questions:questions.rows}));
   } catch {res.writeHead(503);res.end('{"error":"database_unavailable"}');}
 }).listen(4318,'127.0.0.1',()=>console.log('Lucius private status service listening on 127.0.0.1:4318'));

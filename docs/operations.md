@@ -1,0 +1,56 @@
+# Operations
+
+Lucius is a partial implementation. Do not enable scheduled reports or autonomous calls merely because fixture tests pass. Each deployment must verify its own providers and account coverage.
+
+## Runtime layout
+
+Use Node 24 and PostgreSQL 16 on the single-owner VM. Run application processes as `lucius`; use local PostgreSQL peer authentication. Install source in `/opt/lucius`, state in `/var/lib/lucius`, and root-controlled configuration in `/etc/lucius`. Keep ports 4318, 4320, 5432 and the Whisper service on loopback. SSH should be restricted to the owner's current address. The application has no OCI management identity.
+
+Copy `deploy/owner.example.json` to `/etc/lucius/owner.json`, replace its example values privately, and grant only root and the Lucius group read access. Feature flags default off. The admin service separately requires `DATABASE_URL` and a random `LUCIUS_ADMIN_TOKEN` of at least 32 characters. Never commit runtime configuration.
+
+Credential locations:
+
+- `/etc/lucius/credential.key`: external encryption key, root:lucius 0640.
+- `/var/lib/lucius/auth/session.enc`: Lucius's own official SIWC grant, lucius 0600.
+- `/etc/lucius/plaid.json`: approved production client ID and secret, root:lucius 0640.
+- `/var/lib/lucius/bank-auth/session.enc`: explicitly linked Item tokens, lucius 0600.
+- `/var/lib/lucius/sip-auth/session.enc`: approved SIP credentials, lucius 0600.
+- `/var/lib/lucius/.linq/config.json`: official CLI credentials, lucius 0600.
+
+Every state directory should be 0700. SIWC refresh ownership belongs to this VM; do not run a competing refresh writer on another host. Restore old grants cautiously: rotated refresh tokens may require new owner sign-in.
+
+## Supervision and recovery
+
+Install the units in `deploy/systemd`. Start the private receiver before the authenticated Linq stream. The official CLI verifies relay signatures before forwarding events to the loopback receiver. Keep this endpoint private; it is not an independently verified public webhook endpoint.
+
+The worker processes durable jobs under a PostgreSQL advisory lock. Its timer runs after each invocation completes. A separate five-minute reconciliation job recovers missed inbound messages from the fixed owner chat. Account and chat filters apply to both paths. The deduplication key is the provider message ID, regardless of webhook version.
+
+An interrupted or uncertain send is held for reconciliation. Do not reset it to queued or blindly resend. Read provider history and compare the original message, destination and time. `sent` in the outbox means the provider returned a message identity; it does not mean delivered, read or acknowledged. Provider delivery-status reconciliation is not yet automated.
+
+`GET /status` requires admin Bearer authentication and reports queue, held jobs, provider health, Item freshness and question counts. It exposes no bank records or credentials. It remains loopback-only. Use an SSH tunnel for access; do not make this port public.
+
+## Encrypted backups
+
+Generate an RSA recovery key on an owner-controlled machine. Keep the private key off the VM and outside the repository. Install only its public PEM as `/etc/lucius/backup-public.pem`. `scripts/backup.sh` creates a PostgreSQL custom dump and private credential/configuration archive, then seals the combined archive using RSA-OAEP-SHA256 and AES-256-GCM. The daily timer retains approximately seven days on the VM.
+
+Copy encrypted `.sealed` exports off the VM regularly. The on-VM timer alone does not protect against VM loss. A manually exported owner-held snapshot provides recovery only through that snapshot's date; unattended off-host replication is not implemented.
+
+To test a restore:
+
+1. On the owner machine, run `node scripts/backup-crypto.mjs decrypt export.sealed restore.tar recovery-key.pem` in a private directory.
+2. Extract `database.dump` and `credentials.tar`. Treat both as secrets.
+3. Restore `database.dump` with `pg_restore --exit-on-error --no-owner` into an isolated temporary database. Never point a running worker at the restored copy during a test.
+4. Compare ledger, message and outbox counts and migration state. No provider calls or new Plaid Items are needed.
+5. Drop the temporary database and remove decrypted temporary files. Keep the encrypted export and private key in owner-controlled storage.
+
+For actual recovery, stop all old workers first, restore configuration and encrypted state with restricted ownership, restore the database, verify auth without competing refreshes, and reconcile uncertain deliveries before enabling timers. Reauthentication may be necessary. Never create replacement Plaid Items solely to test recovery.
+
+## Speech
+
+Ringback is pinned to `dfadf47ef5f106079cb11d48daaa4da39825e140`. Build its documented Linux dependencies on ARM, apply `voice/ringback.patch`, and install `voice/lucius_capture.py` and `voice/lucius_tts.py` beside its `voice_agent.py`. Keep TLS certificate verification enabled. Configure the current public media address privately. Use the specified Norman model; no automatic voice replacement.
+
+The voice bridge uses private pipes for configuration and transcripts. It runs as the dedicated runtime user. The conversation layer and question mutations are shared with text. A call test requires explicit owner readiness; `node apps/voice-call.mjs --approved-test` is an operator action for that approved test, not an autonomous retry command. Live calls remain gated separately.
+
+## Remaining gates
+
+Complete delivery/status callbacks and inactivity testing, real device conversation and interruption tests, verified financial account coverage and classifications, confirmed income/obligations, policy thresholds and quiet hours, richer month-end reconciliation, and an owner-approved check-in cutover. Keep existing owner automations until replacement validation and explicit transition approval.

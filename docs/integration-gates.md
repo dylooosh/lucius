@@ -1,0 +1,17 @@
+# Integration gates
+
+This repository contains code and synthetic tests, not an owner's private deployment evidence. Account eligibility, credential consent, bank coverage, phone behavior and billing settings must be verified for each installation.
+
+| Area | Implementation / validation | Remaining gate |
+| --- | --- | --- |
+| SIWC | Own-identity protocol adapter, nonce/PKCE/scope checks, encrypted refresh rotation and structured inference | Owner sign-in, current eligibility and one refresh-owning runtime |
+| Ledger | Atomic cursor commits, pending linkage, revisions/removals, exact cents and audited intents | Institution/account inventory, ambiguous classification, confirmed income and obligations |
+| Text | Owner/chat filtering, two webhook formats, durable ingestion/reconciliation and outbox/history | Signature gateway setup, provider status callbacks, prolonged inactivity and device acceptance |
+| Conversation | Shared text/voice context, persisted answers, routine-rule revisions, deferred questions, named financial fact rendering | Broader adversarial and device acceptance, private budget activation UI |
+| Reports | Local calendar keys, previous-month windows, snapshot/outbox persistence | Pre-report sync orchestration, richer reconciliation/corrections, approved operational cutover |
+| Voice | SIP bridge, pinned Ringback patches, Norman synthesis and energy endpointing | Deployment-specific two-way device tests, interruption/latency acceptance, escalation configuration |
+| Recovery | Authenticated hybrid encryption, owner-held private key and documented isolated restore | Regular off-host export, recovery ownership and deployment-specific restore verification |
+
+Run `npm test` and `python3 -m unittest discover -s voice -p 'test*.py'`. These use synthetic data and do not establish a live-provider gate. The repository does not include account credentials, actual transaction records, private configuration or voice transcripts.
+
+Reference runtime: Node 24, PostgreSQL 16, official Linq CLI 2.8.0, pjproject 2.17 and the Ringback revision in `voice/README.md`. JavaScript dependency versions are locked in `package-lock.json`. Speech build/model provenance needs review on every installation; do not silently update it during recovery.
