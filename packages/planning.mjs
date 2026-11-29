@@ -14,7 +14,7 @@ export function canDial({ consent, aiAvailable, quiet, allowQuietBypass, severit
 export function validateIntent(intent, context) {
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
   const keys = {
-    answer_question: ['type','questionId','answer','purpose','coverageComplete'],
+    answer_question: ['type','questionId','answer','purpose','coverageComplete','refundPolicy'],
     annotate_transaction: ['type','transactionId','purpose'],
     defer_questions: ['type','questionIds','until'],
     acknowledge_event: ['type','eventId'],
@@ -27,6 +27,8 @@ export function validateIntent(intent, context) {
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
   if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
   if (intent.purpose!==undefined && !['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(intent.purpose)) throw new Error('invalid_purpose');
+  if(intent.refundPolicy!==undefined&&(intent.questionId!=='onboarding:refund-policy'||!['posting_month','original_month'].includes(intent.refundPolicy)))throw Error('invalid_refund_policy');
+  if(intent.type==='answer_question'&&intent.questionId==='onboarding:refund-policy'&&intent.refundPolicy===undefined)throw Error('missing_refund_policy');
   if(intent.coverageComplete!==undefined&&(intent.questionId!=='onboarding:account-coverage'||typeof intent.coverageComplete!=='boolean'))throw Error('invalid_coverage_confirmation');
   if (intent.type==='save_routine_rule' && (typeof intent.merchant!=='string'||!context.merchants?.includes(intent.merchant)||!/^\d{4}-\d{2}-\d{2}$/.test(intent.effectiveDate||'')||Number.isNaN(Date.parse(intent.effectiveDate)))) throw new Error('invalid_rule');
   if (intent.type==='revoke_rule' && !context.ruleIds?.includes(intent.ruleId)) throw new Error('invalid_rule');

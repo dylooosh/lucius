@@ -1,3 +1,5 @@
+import{historyDeliveryEvent,recordDelivery}from'../packages/delivery-status.mjs';
+import{PgDatabase}from'../packages/ledger.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
 const config=await runtimeConfig();
 import{execFile}from'node:child_process';import{promisify}from'node:util';import{randomUUID}from'node:crypto';import pg from'pg';
@@ -10,6 +12,7 @@ try{
  const args=['messages','list',chat,'--json','--limit','100',...(cursor?['--cursor',cursor]:[])];
  const {stdout}=await run('/usr/local/bin/linq',args,{maxBuffer:4*1024*1024,timeout:60000});const data=JSON.parse(stdout);
  for(const m of data.messages||[]){
+ const receipt=historyDeliveryEvent(m,{chatId:chat});if(receipt)await recordDelivery(new PgDatabase(pool),owner[0].id,receipt);
  if(m.is_from_me||m.from_handle?.is_me||m.from_handle?.handle!==phone||m.chat_id!==chat)continue;
  const text=(m.parts||[]).filter(p=>p.type==='text').map(p=>p.value).join('\n');if(!text)continue;
  const client=await pool.connect();try{await client.query('BEGIN');

@@ -1,3 +1,4 @@
+import{prepareDeliveryProbe}from'../packages/delivery-probe.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
 const config=await runtimeConfig();
 import{planReply,commitReply}from'../packages/conversation.mjs';
@@ -13,8 +14,13 @@ try{
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString());
  if(job){
- if(!['daily','month-end','inbound_text'].includes(job.kind))throw Error('unsupported_job');
+ if(!['daily','month-end','inbound_text','delivery_probe'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
+ if(job.kind==='delivery_probe'){
+  await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});
+  const probe=await prepareDeliveryProbe(db,{owner:owner.id,job});if(!probe.rescheduled)await ledger.finish(job);message=null;
+ }
+
  if(job.kind==='daily'&&job.payload.date!==localDate(new Date())){await ledger.finish(job);message=null;}
  if(job.kind==='inbound_text'){
  const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;

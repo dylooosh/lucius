@@ -33,6 +33,7 @@ http.createServer(async(req,res)=>{
     const items=await db.query('SELECT initialized,ingested_at,provider_updated_at,error_class FROM plaid_items');
     const questions=await db.query('SELECT state,count(*)::integer AS count FROM questions GROUP BY state');
     const held=await db.query("SELECT count(*)::integer AS count FROM jobs WHERE state='running' AND attempts>=5 AND lease_until<now()");
-    res.end(JSON.stringify({mode:'private-partial-deployment',jobs:counts.rows,heldJobs:held.rows[0].count,outbox:outbox.rows,providers:health.rows,bankFreshness:items.rows,questions:questions.rows}));
+    const delivery=await db.query('SELECT stage,count(*)::integer AS count FROM message_delivery GROUP BY stage');
+    res.end(JSON.stringify({delivery:delivery.rows,mode:'private-partial-deployment',jobs:counts.rows,heldJobs:held.rows[0].count,outbox:outbox.rows,providers:health.rows,bankFreshness:items.rows,questions:questions.rows}));
   } catch {res.writeHead(503);res.end('{"error":"database_unavailable"}');}
 }).listen(4318,'127.0.0.1',()=>console.log('Lucius private status service listening on 127.0.0.1:4318'));

@@ -25,7 +25,7 @@ Install the units in `deploy/systemd`. Start the private receiver before the aut
 
 The worker processes durable jobs under a PostgreSQL advisory lock. Its timer runs after each invocation completes. A separate five-minute reconciliation job recovers missed inbound messages from the fixed owner chat. Account and chat filters apply to both paths. The deduplication key is the provider message ID, regardless of webhook version.
 
-An interrupted or uncertain send is held for reconciliation. Do not reset it to queued or blindly resend. Read provider history and compare the original message, destination and time. `sent` in the outbox means the provider returned a message identity; it does not mean delivered, read or acknowledged. Provider delivery-status reconciliation is not yet automated.
+An interrupted or uncertain send is held for reconciliation. Do not reset it to queued or blindly resend. Read provider history and compare the original message, destination and time. `sent` in the outbox means the provider returned a message identity; it does not mean delivered, read or acknowledged. Signed relay status events and the periodic history reconciler now preserve sent/delivered/read/failed evidence separately from send acceptance. Read receipts never answer a financial question. Unexpected or uncertain sends still require reconciliation; receipt handling does not blindly retry them.
 
 `GET /status` requires admin Bearer authentication and reports queue, held jobs, provider health, Item freshness and question counts. It exposes no bank records or credentials. It remains loopback-only. Use an SSH tunnel for access; do not make this port public.
 
@@ -53,7 +53,7 @@ The voice bridge uses private pipes for configuration and transcripts. It runs a
 
 ## Remaining gates
 
-Complete delivery/status callbacks and inactivity testing, real device conversation and interruption tests, verified financial account coverage and classifications, confirmed income/obligations, policy thresholds and quiet hours, richer month-end reconciliation, and an owner-approved check-in cutover. Keep existing owner automations until replacement validation and explicit transition approval.
+Complete prolonged inactivity and live status-callback acceptance testing, real device conversation and interruption tests, verified financial account coverage and classifications, confirmed income/obligations, policy thresholds and quiet hours, richer month-end reconciliation, and an owner-approved check-in cutover. Keep existing owner automations until replacement validation and explicit transition approval.
 
 ## Database and card-payment updates
 
@@ -62,3 +62,5 @@ Run `npm run migrate` before installing code that reads new tables. Migrations r
 Card minimum due, statement balance, and next scheduled amount are separate evidence fields. A statement does not prove autopay. Cache observations retain their observation time; stale payment amounts are excluded from current reply tokens. Provider errors remain separate from successful transaction synchronization.
 
 Budget proposals can be inspected through authenticated `GET /budgets` on the private loopback admin service. Activate a reviewed proposal with authenticated `POST /budgets/<id>/confirm` and JSON `{"expectedVersion": <current owner version>}`. This route is unavailable to the conversation model and checks ownership and the current version before committing. A future effective date preserves the prior month’s budget. Legacy settings alone never establish a budget for an earlier month. The initial owner-confirmed allocation should be installed as a dated, confirmed budget version during deployment.
+
+Closed-month reports support versioned material corrections when an explicit positive correction threshold is supplied to `persistReport`. The correction waits for known acceptance of the prior outbound message. Minor changes do not create another message. Automatic correction planning and the operational materiality threshold remain gated. Month-end scheduling allows catch-up during the first three local days, retaining one unique period key.
