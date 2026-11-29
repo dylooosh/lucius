@@ -4,6 +4,7 @@ from piper import PiperVoice,SynthesisConfig
 _voice=None
 _lock=threading.Lock()
 _last={}
+_trace_index=0
 def _load_voice():
  model=os.environ['VOICE_PIPER_MODEL'];voice=PiperVoice.load(model)
  if hasattr(voice,'session'):
@@ -28,13 +29,19 @@ def prewarm(texts):
 def synthesis_metrics():
  return dict(_last)
 def tts_to_wav(text):
- global _last
+ global _last,_trace_index
  started=time.monotonic();hits=_synthesize.cache_info().hits
  audio=_synthesize(text,os.environ.get('VOICE_NORMAN_PROFILE','original'))
  _last={'ttsSeconds':round(time.monotonic()-started,4),'cached':_synthesize.cache_info().hits>hits}
  fd,path=tempfile.mkstemp(suffix='.wav')
  try:
   with os.fdopen(fd,'wb') as output:output.write(audio)
+  trace=os.environ.get('LUCIUS_ASSISTANT_SPEECH_TRACE')
+  if trace:
+   _trace_index+=1
+   saved=os.path.join(trace,'speech-%04d.wav'%_trace_index)
+   with open(os.open(saved,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as output:output.write(audio)
+   _last['assistantClipIndex']=_trace_index
   return path
  except Exception:
   os.unlink(path);raise

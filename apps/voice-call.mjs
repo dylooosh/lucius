@@ -12,6 +12,9 @@ const cfg=await runtimeConfig();
 const audioCheck=process.argv.includes('--audio-check');
 const pathCheck=process.argv.includes('--audio-path-check');
 if(pathCheck&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
+const conversationCheck=process.argv.includes('--conversation-check'),speechTrace=process.argv.includes('--trace-assistant-speech');
+if((conversationCheck||speechTrace)&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
+let speechTraceDirectory;
 const requestIndex=process.argv.indexOf('--requested-job'),requestedId=requestIndex<0?null:process.argv[requestIndex+1],requestLease=requestIndex<0?null:process.argv[requestIndex+2];
 if(!cfg.liveCalls&&!process.argv.includes('--approved-test')&&!(cfg.ownerRequestedCalls&&requestedId&&requestLease))throw Error('live_calls_disabled');
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
@@ -48,13 +51,14 @@ try{
  const sipStore=new EncryptedCredentialStore('/var/lib/lucius/sip-auth',key),sip=await sipStore.withLock(()=>sipStore.read());
  if(sip.callee!==cfg.sipCallee)throw Error('unexpected_voice_destination');
  if(audioCheck){feedbackQuestion={id:'voice-check:'+randomUUID(),text:'How do I sound now?'};await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3)",[owner.id,feedbackQuestion.id,feedbackQuestion.text]);}
- if(requestedId){const readiness=await planReply({db,owner,auth,message:'Check that conversation inference is available for an owner-requested phone call. Reply briefly without a question or state change.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls},conversationPhase:'wrap_up'});if(readiness.intent)throw Error('invalid_call_readiness');}
- let opening=requestedId?{reply:style.greeting+' '+style.detail,intent:null,questions:[]}:pathCheck?{reply:'Audio path check',intent:null,questions:[]}:audioCheck?{reply:voiceOpening([feedbackQuestion]),intent:null,questions:[feedbackQuestion]}:await planReply({db,owner,auth,message:'Begin a brief voice check-in. Ask only the single highest-priority unresolved question. Do not list the allocation.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});
+ if(requestedId||conversationCheck){const readiness=await planReply({db,owner,auth,message:'Check that conversation inference is available for an owner-requested phone call. Reply briefly without a question or state change.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls},conversationPhase:'wrap_up'});if(readiness.intent)throw Error('invalid_call_readiness');}
+ let opening=requestedId||conversationCheck?{reply:style.greeting+' '+style.detail,intent:null,questions:[]}:pathCheck?{reply:'Audio path check',intent:null,questions:[]}:audioCheck?{reply:voiceOpening([feedbackQuestion]),intent:null,questions:[feedbackQuestion]}:await planReply({db,owner,auth,message:'Begin a brief voice check-in. Ask only the single highest-priority unresolved question. Do not list the allocation.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});
  if(opening.intent||opening.reply.length>700)throw Error('invalid_opening');
- opening.reply=pathCheck?'Audio path check':requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});
+ opening.reply=pathCheck?'Audio path check':requestedId||conversationCheck?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});
  sessionId=randomUUID();await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_style',$3,$4)",[randomUUID(),owner.id,sessionId,style]);await db.query("INSERT INTO call_sessions(owner_id,id,state,question_ids) VALUES($1,$2,'preparing',$3)",[owner.id,sessionId,JSON.stringify(opening.questions.map(q=>q.id))]);
  if(requestedId)await db.query("UPDATE jobs SET payload=jsonb_set(payload,'{callSessionId}',$3::jsonb) WHERE owner_id=$1 AND id=$2",[owner.id,requestedId,JSON.stringify(sessionId)]);
  await mkdir('/var/lib/lucius/voice-tmp',{recursive:true,mode:0o700});tempDirectory=await mkdtemp('/var/lib/lucius/voice-tmp/session-');
+ if(speechTrace){await mkdir('/var/lib/lucius/voice-diagnostics',{recursive:true,mode:0o700});speechTraceDirectory=await mkdtemp('/var/lib/lucius/voice-diagnostics/session-');}
  child=spawn('/var/lib/lucius/voice-build/venv/bin/python',['/opt/lucius/voice/bridge.py'],{stdio:['pipe','pipe','ignore'],detached:true,env:{...process.env,TMPDIR:tempDirectory}});
  child.stdin.on('error',()=>{});
  if(requestedId)requestMonitor=setInterval(async()=>{if(requestMonitorBusy||closed)return;requestMonitorBusy=true;try{const row=(await db.query('SELECT state FROM jobs WHERE owner_id=$1 AND id=$2',[owner.id,requestedId])).rows[0];if(row?.state==='cancelled'){try{process.kill(-child.pid,'SIGTERM');}catch{}}}catch{}finally{requestMonitorBusy=false;}},1000);
@@ -66,7 +70,7 @@ try{
  child.on('error',()=>emit({event:'ended',reason:'voice_unavailable'}));
  child.on('exit',()=>{closed=true;for(const p of pending.values())p.reject(Error('call_ended'));pending.clear();emit({event:'ended',reason:'disconnected'});});
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
- child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,warmup:audioCheck?[]:styleWarmup(style)})+'\n');
+ child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck?[]:styleWarmup(style)})+'\n');
  for(;;){
   const event=await next();if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
   if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
@@ -74,7 +78,7 @@ try{
    outcome.connected=true;
    console.log(JSON.stringify({voiceConnected:true,codec:event.codec||'unknown',codecClockRate:event.codecClockRate||null}));
    const current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
-   if(!audioCheck&&!pathCheck&&!requestedId&&Number(current.version)!==Number(owner.version)){owner=current;opening=await planReply({db,owner,auth,message:'Begin a brief voice check-in using the current open question only.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});if(opening.intent)throw Error('invalid_opening');opening.reply=requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});}
+   if(!audioCheck&&!pathCheck&&!conversationCheck&&!requestedId&&Number(current.version)!==Number(owner.version)){owner=current;opening=await planReply({db,owner,auth,message:'Begin a brief voice check-in using the current open question only.',channel:'voice',channelCapabilities:{ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls}});if(opening.intent)throw Error('invalid_opening');opening.reply=requestedId?style.greeting+' '+style.detail:voiceOpening(opening.questions,{greeting:audioCheck?"Hey, it's Lucius.":style.greeting});}
    if(requestedId)owner=current;
    await db.query("UPDATE call_sessions SET state='connected' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);
    if(pathCheck){
@@ -166,6 +170,7 @@ finally{
  if(feedbackQuestion)await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state='open'",[owner.id,feedbackQuestion.id]);
  if(sessionId)await db.query("UPDATE call_sessions SET state='ended' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);
  if(sessionId&&mediaDiagnostics.length)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_media_diagnostics',$3,$4)",[randomUUID(),owner.id,sessionId,{turns:mediaDiagnostics,modelTimings}]);
+ if(sessionId&&speechTraceDirectory)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_assistant_trace',$3,$4)",[randomUUID(),owner.id,sessionId,{directory:speechTraceDirectory,ownerAudioRetained:false}]);
  if(sessionId)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_call_outcome',$3,$4)",[randomUUID(),owner.id,sessionId,outcome]);
  await lock.query('SELECT pg_advisory_unlock(719343)');lock.release();await pool.end();
  console.log(JSON.stringify({voiceSessionEnded:true,receivedTurns:turn}));

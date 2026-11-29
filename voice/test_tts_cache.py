@@ -20,5 +20,11 @@ class TtsCacheTest(unittest.TestCase):
                 self.assertNotEqual(one,two);self.assertEqual(pathlib.Path(one).read_bytes(),pathlib.Path(two).read_bytes());self.assertEqual(len(calls),1)
                 with wave.open(one,'rb') as audio:self.assertEqual(audio.getframerate(),22050)
                 self.assertEqual(os.stat(one).st_mode&0o077,0);self.assertTrue(module.synthesis_metrics()['cached'])
+                with patch.dict(os.environ,{'LUCIUS_ASSISTANT_SPEECH_TRACE':folder}):
+                    traced=module.tts_to_wav('Synthetic acknowledgement')
+                saved=pathlib.Path(folder,'speech-0001.wav')
+                self.assertEqual(saved.read_bytes(),pathlib.Path(traced).read_bytes())
+                self.assertEqual(saved.stat().st_mode&0o077,0)
+                self.assertEqual(module.synthesis_metrics()['assistantClipIndex'],1)
 
 if __name__=='__main__':unittest.main()

@@ -9,6 +9,12 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     root = '/var/lib/lucius/voice-build'
     pj = root + '/build/pjproject-2.17'
     env = os.environ.copy()
+    trace=config.get('assistantSpeechTrace')
+    if trace:
+        trace=os.path.realpath(trace)
+        if not trace.startswith('/var/lib/lucius/voice-diagnostics/') or not os.path.isdir(trace):raise ValueError('invalid_assistant_speech_trace')
+        env['LUCIUS_ASSISTANT_SPEECH_TRACE']=trace
+    else:env.pop('LUCIUS_ASSISTANT_SPEECH_TRACE',None)
     env.update({
         'LUCIUS_VOICE_BOOTSTRAPPED': '1',
         'PYTHONPATH': glob.glob(pj + '/pjsip-apps/src/swig/python/build/lib.*')[0] + ':/opt/ringback',
