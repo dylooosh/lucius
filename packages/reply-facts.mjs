@@ -18,6 +18,20 @@ export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
   refs.spending=money(facts.spentCents);refs.remaining=money(facts.remainingCents);
   refs.consumed=facts.consumedBps===null?'unknown':`${(facts.consumedBps/100).toFixed(1)}%`;
   refs.calendar=`${(facts.elapsedBps/100).toFixed(1)}%`;
+  const insights=facts.insights;
+  if(insights){
+   refs['report.budgetVariance']=money(insights.budgetVarianceCents);refs['report.budgetVarianceMagnitude']=money(Math.abs(insights.budgetVarianceCents));refs['report.paceDeviation']=money(insights.paceDeviationCents);
+   for(const [index,entry]of insights.rankedCategories.entries())refs['report.category.'+index]=money(entry.netCents);
+   for(const [index,entry]of insights.largestPurchases.entries()){
+    refs['report.purchase.'+index]=money(entry.amountCents);
+    if(entry.budgetShareBps!==null)refs['report.purchase.'+index+'.budgetShare']=`${(entry.budgetShareBps/100).toFixed(1)}%`;
+   }
+   if(insights.comparison.available){
+    refs['report.previous.totalChange']=money(insights.comparison.totalChangeCents);
+    refs['report.previous.totalChangeMagnitude']=money(Math.abs(insights.comparison.totalChangeCents));
+    for(const [index,entry]of insights.comparison.categoryChanges.entries())refs['report.previous.categoryChange.'+index]=money(entry.changeCents);
+   }
+  }
  }
  return refs;
 }

@@ -12,7 +12,9 @@ export function focusVoiceContext(context,refs,{message,voiceSession}){
  }
  if(summary){
   const counts={};for(const event of context.events)counts[event.severity]=(counts[event.severity]||0)+1;
-  return {mode:'summary',refs:Object.fromEntries(Object.entries(refs).filter(([key])=>!key.startsWith('question.'))),context:{...context,questions:[],openQuestionCount:context.questions.length,events:[],eventCounts:counts,recentTransactions:[],annotations:[]}};
+  const {insights,...coreFacts}=context.facts;
+  const facts=Object.hasOwn(context.facts,'insights')?coreFacts:context.facts;
+  return {mode:'summary',refs:Object.fromEntries(Object.entries(refs).filter(([key])=>!key.startsWith('question.')&&!key.startsWith('report.'))),context:{...context,facts,questions:[],openQuestionCount:context.questions.length,events:[],eventCounts:counts,recentTransactions:[],annotations:[]}};
  }
  return {mode:'full',context,refs};
 }

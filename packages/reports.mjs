@@ -27,8 +27,8 @@ export function renderMonthEnd(facts) {
 }
 export function materialReportChange(previous,facts,threshold){
  if(!Number.isSafeInteger(threshold)||threshold<=0)return false;
- const changed=previous.spentCents!==facts.spentCents||previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents;
- return changed&&(previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents||Math.abs(previous.spentCents-facts.spentCents)>=threshold);
+ const categoryChanged=[...new Set([...Object.keys(previous.categories||{}),...Object.keys(facts.categories||{})])].some(category=>Math.abs((previous.categories?.[category]||0)-(facts.categories?.[category]||0))>=threshold);
+ return previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents||Math.abs(previous.spentCents-facts.spentCents)>=threshold||categoryChanged;
 }
 export async function scheduleCorrections({db,ledger,owner,factsForDate,now=new Date().toISOString(),enabled=false,thresholdCents}){
  if(!enabled||!Number.isSafeInteger(thresholdCents)||thresholdCents<=0)return [];
