@@ -16,7 +16,7 @@ export async function checkAlert(db,{owner,job,policy,transactions,sourceFresh,n
  const reservations=(await db.query("SELECT source_id,detail FROM audit_log WHERE owner_id=$1 AND action='alert_call_reserved' AND source_id<>$2",[owner.id,excludeReservation||''])).rows;
  const callsToday=reservations.filter(r=>r.detail.localDate===localDate(now)).length;
  const lastCallAt=reservations.map(r=>r.detail.reservedAt).filter(t=>Number.isFinite(Date.parse(t))).sort().at(-1)||null;
- const result=recheckAlertAction({event,question,policy,currentTransaction,sourceFresh,expected,now,callsOptOut:!liveCalls||owner.settings.callsOptOut===true,callsToday,callCap:policy?.callCap,lastCallAt,callCooldownMs:policy?.callCooldownMs});
+ const result=recheckAlertAction({event,question,policy,currentTransaction,sourceFresh,expected,now,callsOptOut:!liveCalls||(owner.settings.callsOptOut===true||owner.settings.callsPausedDate===localDate(now)),callsToday,callCap:policy?.callCap,lastCallAt,callCooldownMs:policy?.callCooldownMs});
  return {...result,event,question,currentTransaction};
 }
 

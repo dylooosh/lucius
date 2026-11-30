@@ -44,7 +44,7 @@ function listenAgain(){
  child.stdin.write(JSON.stringify({action:'listen'})+'\n');
 }
 async function keepOpenAfterModelError(error){
- console.log(JSON.stringify({voiceTurnHeld:true,error:error.code||'response_unavailable'}));
+ console.log(JSON.stringify({voiceTurnHeld:true,error:error.code||'response_unavailable',httpStatus:error.status||null,providerCode:error.providerCode||null}));
  if(!operationalNoticeShown){
   operationalNoticeShown=true;
   await saySpeech("I'm having trouble generating a response right now. The call is still open.");

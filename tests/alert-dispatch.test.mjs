@@ -1,9 +1,30 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFile} from 'node:fs/promises';
 import {queuePaymentAlerts} from '../packages/alert-queue.mjs';import {checkAlertTextDelivery,claimAlertCall,activeAlertCall,persistAlertText} from '../packages/alert-dispatch.mjs';
 import {Ledger} from '../packages/ledger.mjs';import {deliverOne} from '../packages/delivery.mjs';import {planReply} from '../packages/conversation.mjs';
+import {pauseCallsForWork,isWorkPause} from '../packages/work-pause.mjs';
 const now='2026-11-20T20:00:00.000Z';
 const policy={enabled:true,textThresholdCents:12000,callThresholdCents:26000,thresholdComparison:'strictly_greater_than',quietHours:{timeZone:'America/Los_Angeles',startMinute:1320,endMinute:360},quietHoursBypass:false,excludedKinds:['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer'],activatedAt:'2026-11-01T00:00Z',callCap:1,callCooldownMs:3600000};
 const payment=id=>({id,kind:'spending',amountCents:30000,date:'2026-11-20',firstSeen:now,pending:false,knownAtBaseline:false,merchant:'Synthetic merchant',accountId:'account',currency:'USD',raw:{personal_finance_category:{primary:'GROCERIES',detailed:'GROCERIES',confidence_level:'HIGH'}}});
+test('Work pauses expire by Pacific date, preserve requested calls, and survive replay without duplicate acknowledgements',async()=>{
+ const f=await fixture();try{
+  assert.equal(isWorkPause("I'm at work"),true);assert.equal(isWorkPause("I'm not at work"),false);
+  await f.ledger.enqueue('owner','requested','requested_call',{},now);
+  const job={id:'work-message'};
+  await pauseCallsForWork(f.db,{owner:'owner',job,now});
+  assert.deepEqual(await pauseCallsForWork(f.db,{owner:'owner',job,now}),{duplicate:true});
+  const owner=(await f.db.query('SELECT * FROM owners')).rows[0];
+  assert.equal(owner.settings.callsPausedDate,'2026-11-20');assert.equal(owner.settings.callsOptOut,undefined);
+  assert.equal((await f.db.query("SELECT state FROM jobs WHERE kind='requested_call'")).rows[0].state,'queued');
+  // A new event's eligibility returns the next Pacific day without changing settings.
+  const next=await fixture();try{
+   const nextJob=await next.ledger.lease(now,'2026-11-22T21:00Z',{kinds:['event_call']});
+   await next.db.query("UPDATE owners SET settings=$1",[owner.settings]);
+   const freshOwner=(await next.db.query('SELECT * FROM owners')).rows[0];
+   assert.equal((await claimAlertCall(next.db,{...next,owner:freshOwner,job:nextJob})).allowed,false);
+   assert.equal((await claimAlertCall(next.db,{...next,owner:freshOwner,job:nextJob,now:'2026-11-21T20:00Z'})).allowed,true);
+  }finally{await next.db.close();}
+ }finally{await f.db.close();}
+});
 async function fixture(ids=['payment']){
  const db=new PGlite();for(const file of ['001_core.sql','002_liabilities.sql'])await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
  await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{accountCoverageConfirmed:true,spendingBudgetCents:100000,spendingBudgetEffectiveDate:'2026-11-01'}]);

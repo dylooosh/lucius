@@ -1,3 +1,4 @@
+import{isWorkPause,pauseCallsForWork}from'../packages/work-pause.mjs';
 import{handleAlertText}from'../packages/alert-worker.mjs';
 import{checkAlertTextDelivery,alertSourceFresh}from'../packages/alert-dispatch.mjs';
 import{cleanVoiceTemps}from'../packages/voice-temp.mjs';
@@ -31,6 +32,9 @@ try{
  if(job.kind==='inbound_text'){
  const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
  if(/^connect lucius$/i.test(message.trim())){await ledger.finish(job);message=null;}
+ if(message&&isWorkPause(message)){
+  await pauseCallsForWork(db,{owner:owner.id,job});await ledger.finish(job);message=null;
+ }
  if(message&&/\b(?:stop calling|do not call|don['’]t call|no more calls)\b/i.test(message)){
   await ledger.applyStoredIntent({owner:owner.id,messageId:job.payload.messageId,expectedVersion:Number(owner.version),intent:{type:'stop_calls'},ackPayload:{bubbles:['Calls are off.']}});
   await ledger.finish(job);message=null;

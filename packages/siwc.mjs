@@ -98,13 +98,14 @@ export async function generate(store,{model,input,tools,text,reasoning,onMetrics
   try {
     const stream=await client.responses.create({model,input:typeof input==='string'?[{role:'user',content:input}]:input,store:false,stream:true,...(tools?{tools}:{}),...(text?{text}:{}),...(reasoning?{reasoning}:{})},{signal:AbortSignal.timeout(180000)});
     for await(const event of stream) {
-      if (['response.failed','response.incomplete','error'].includes(event.type)) throw fail('inference_failed');
+      if (['response.failed','response.incomplete','error'].includes(event.type)){const failure=fail('inference_failed');const code=event.error?.code||event.response?.error?.code||event.code;if(/^[a-z_]{1,80}$/.test(code||''))failure.providerCode=code;throw failure;}
       if(event.type==='response.output_text.delta'&&event.delta?.length&&firstTextSeconds===null)firstTextSeconds=(performance.now()-started)/1000;
       if (event.type==='response.completed') completed=event.response;
     }
   } catch(error) {
     const sanitized=fail('inference_unavailable');
     if (Number.isInteger(error.status)) sanitized.status=error.status;
+    const providerCode=error.providerCode||error.code;if(/^[a-z_]{1,80}$/.test(providerCode||''))sanitized.providerCode=providerCode;
     throw sanitized;
   }
   if (!completed) throw fail('stream_interrupted');
