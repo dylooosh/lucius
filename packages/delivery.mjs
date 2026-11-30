@@ -1,4 +1,5 @@
 import {randomUUID} from 'node:crypto';
+import {deliverBubbleSequence,recoverBubbleSequences} from './bubble-delivery.mjs';
 // An uncertain provider outcome is held for reconciliation, never blindly retried.
 export async function deliverOne(db, transport, { enabled = false, channels=['text'], key=null, keyPatterns=null } = {}) {
   if (!enabled) return {disabled:true};
@@ -10,6 +11,7 @@ export async function deliverOne(db, transport, { enabled = false, channels=['te
   });
   if (!row) return {empty:true};
   try {
+    if(row.channel==='text'&&row.payload.bubbles?.length>1)return await deliverBubbleSequence(db,transport,row);
     const result=await transport.send({key:row.key,channel:row.channel,payload:row.payload});
     if (!result?.id) throw new Error('missing_delivery_identity');
     await db.transaction(async tx=>{
@@ -24,5 +26,6 @@ export async function deliverOne(db, transport, { enabled = false, channels=['te
   }
 }
 export async function recoverInterruptedSends(db,{channels=['text']}={}) {
+  if(channels.includes('text'))await recoverBubbleSequences(db);
   await db.query("UPDATE outbox SET state='uncertain' WHERE state='sending' AND channel=ANY($1::text[])",[channels]);
 }

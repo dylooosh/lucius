@@ -46,11 +46,11 @@ try{
   if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
  }
  if(message){
- const {reply,intent,facts}=await planReply({db,owner,auth,message,reportDate,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls}});
+ const {reply,bubbles,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls}});
  if(job.kind==='inbound_text'){
- await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,intent});
+ await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,intent});
  }
- else await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles:[reply],materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
+ else await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles,materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
  await ledger.finish(job);
  }
  }
