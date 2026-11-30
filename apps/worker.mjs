@@ -57,7 +57,11 @@ try{
  if(job.kind==='inbound_text'){
  await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
  }
- else await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles,materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
+ else {const persisted=await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles,materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
+ if(persisted.held){
+  await db.query("UPDATE jobs SET state='queued',due_at=now()+interval '15 minutes',lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);
+ }
+ }
  await ledger.finish(job);
  }
  }
