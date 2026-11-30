@@ -245,13 +245,35 @@
          # add the caller-ID display name to the From header if configured
          acfg.idUri = f'"{SIP_DISPLAY_NAME}" <{SIP_ID}>' if SIP_DISPLAY_NAME else SIP_ID
          acfg.regConfig.registrarUri = ""    # do NOT register (avoids self-call fork)
-@@ -750,6 +617,9 @@
-             wav_bytes = 0
-         if text is None or self.disconnected:    # hang-up mid-turn
+@@ -695,6 +562,10 @@
+         return False
+ 
+     def speak(self, text: str):
++        if os.environ.get('LUCIUS_STREAM_SPEECH') == '1':
++            from lucius_playback import play_reply
++            result = play_reply(self, text, engine=sys.modules[__name__])
++            return 'ended' if result['ended'] else 'spoke'
+         self._reg()
+         if not (self.connected and self.aud):
+             return "not connected"
+@@ -752,6 +623,9 @@
              _listen_summary(st, wav_bytes, "", hangup=True)
-+            _rm(rec_wav)
-+            return ""
-+        if st.get("voiced_polls",0) == 0:
              _rm(rec_wav)
              return ""
++        if st.get("voiced_polls",0) == 0:
++            _rm(rec_wav)
++            return ""
          snap = _wav_snapshot(rec_wav)            # full audio with a correct header
+         final = _transcribe_stream(snap) if snap else ""
+         if snap:
+@@ -783,6 +657,10 @@
+         If the call is in half-duplex (speaker echo detected, or VOICE_HALF_DUPLEX),
+         barge-in is skipped: we speak fully, drain the echo tail, then listen.
+         """
++        if os.environ.get('LUCIUS_STREAM_SPEECH') == '1':
++            from lucius_playback import play_reply
++            return play_reply(self, text, engine=sys.modules[__name__],
++                              listen_after=listen_after, interactive=True, max_wait=max_wait)
+         self._reg()
+         _t0 = time.time()
+         _tlog = ((lambda m: print("[timing] +%5.2fs %s" % (time.time() - _t0, m), flush=True))

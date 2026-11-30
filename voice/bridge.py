@@ -32,6 +32,7 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
         'VOICE_END_SILENCE': '1.0',
         'LUCIUS_VOICE_WARMUP':json.dumps(config.get('warmup',[])[:12]),
         'LUCIUS_AUDIO_CHECK': '1' if config.get('audioCheck') else '0',
+        'LUCIUS_STREAM_SPEECH':'1' if config.get('streamSpeech') else '0',
         'PATH': root + '/.local/bin:' + root + '/venv/bin:' + env.get('PATH',''),
     })
     os.execve(sys.executable, [sys.executable, __file__], env)

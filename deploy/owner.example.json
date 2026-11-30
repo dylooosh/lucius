@@ -6,5 +6,6 @@
   "liveCalls": false,
   "sipCallee": "sip:REPLACE@sip.linphone.org",
   "publicIp": "REPLACE_WITH_VM_PUBLIC_IP",
-  "ownerRequestedCalls": false
+  "ownerRequestedCalls": false,
+  "streamSpeech": false
 }

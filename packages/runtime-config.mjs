@@ -5,5 +5,7 @@ export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/l
  for(const key of ['liveReplies','scheduledReports','liveCalls'])if(typeof config[key]!=='boolean')throw Error('feature_configuration');
  if(config.ownerRequestedCalls===undefined)config.ownerRequestedCalls=false;
  if(typeof config.ownerRequestedCalls!=='boolean')throw Error('feature_configuration');
+ if(config.streamSpeech===undefined)config.streamSpeech=false;
+ if(typeof config.streamSpeech!=='boolean')throw Error('feature_configuration');
  return config;
 }

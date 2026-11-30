@@ -2,6 +2,7 @@ import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/requested-calls.mjs';
 import{ownerRequestedHangup,voiceInputAction}from'../packages/voice-policy.mjs';
 import{refreshCommittedVoiceReply}from'../packages/voice-commit.mjs';
+import{finishVoiceProcess}from'../packages/voice-process.mjs';
 import pg from'pg';import{readFile,mkdir,mkdtemp,rm}from'node:fs/promises';import{randomUUID}from'node:crypto';import{spawn}from'node:child_process';import{createInterface}from'node:readline';
 import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{planReply,commitReply}from'../packages/conversation.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
 import{voiceOpening}from'../packages/voice-wording.mjs';
@@ -23,7 +24,7 @@ function speak(text,listen=true){
  const id=randomUUID();return new Promise((resolve,reject)=>{
   if(closed||!child?.stdin.writable)return reject(Error('call_ended'));
   const timeout=setTimeout(()=>{pending.delete(id);reject(Error('speech_timeout'));},180000);
-  pending.set(id,{resolve:event=>{clearTimeout(timeout);if(event.ended)reject(Error('call_ended'));else resolve({id:'voice:'+sessionId+':'+id});},reject:error=>{clearTimeout(timeout);reject(error);}});
+  pending.set(id,{resolve:event=>{clearTimeout(timeout);if(event.ended)reject(Error('call_ended'));else resolve({id:'voice:'+sessionId+':'+id,...(event.interrupted?{deliveredContent:'[Assistant speech was interrupted. This was the intended reply, which was not fully delivered.] '+text}:{})});},reject:error=>{clearTimeout(timeout);reject(error);}});
   child.stdin.write(JSON.stringify({action:'speak',id,text:formatSpeechText(text),listen})+'\n');
  });
 }
@@ -49,7 +50,7 @@ async function keepOpenAfterModelError(error){
 }
 const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls};
 async function planOpening(current){
- return planReply({db,owner:current,auth:currentAuth,message:requestedId||conversationCheck?'Begin the conversation the owner requested. Greet them naturally and let them choose the topic.':'Begin a natural check-in with the highest-priority unresolved issue, if there is one.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false}});
+ return planReply({db,owner:current,auth:currentAuth,message:requestedId||conversationCheck?'Begin the conversation the owner requested. Greet them naturally and let them choose the topic.':'Begin a natural check-in with the highest-priority unresolved issue, if there is one.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false,ownerRequested:!!requestedId||conversationCheck}});
 }
 let currentAuth;
 try{
@@ -90,7 +91,7 @@ try{
  child.on('error',()=>emit({event:'ended',reason:'voice_unavailable'}));
  child.on('exit',()=>{closed=true;for(const p of pending.values())p.reject(Error('call_ended'));pending.clear();emit({event:'ended',reason:'disconnected'});});
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
- child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
+ child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
  for(;;){
   const event=await next();if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
   if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
@@ -139,7 +140,7 @@ try{
   try{
    const planningStarted=Date.now();
    let plan=await planReply({db,owner,auth,message:event.text,channel:'voice',channelCapabilities,voiceSession});
-   modelTimings.push({phase:'conversation',seconds:(Date.now()-planningStarted)/1000});
+   modelTimings.push({phase:'conversation',seconds:(Date.now()-planningStarted)/1000,contextMode:plan.voiceContextMode,...plan.timing});
    await commitReply({db,ledger,owner,messageId,key:'reply:'+providerKey,...plan,channel:'voice'});
    const keyToSend=plan.intent?'ack:'+providerKey:'reply:'+providerKey;
    if(plan.intent){
@@ -159,7 +160,7 @@ try{
  }
 }catch(error){console.log(JSON.stringify({voiceHeld:true,error:error.code||'conversation_unavailable'}));process.exitCode=1;}
 finally{
- if(child&&!closed){if(outcome.connected)await new Promise(resolve=>setTimeout(resolve,800));child.stdin.end(JSON.stringify({action:'end'})+'\n');await new Promise(resolve=>{child.once('exit',resolve);setTimeout(()=>{try{process.kill(-child.pid,'SIGTERM');}catch{}resolve();},5000).unref();});}
+ if(child&&!closed){if(outcome.connected)await new Promise(resolve=>setTimeout(resolve,800));await finishVoiceProcess(child);}
  clearInterval(requestMonitor);
  if(tempDirectory)await rm(tempDirectory,{recursive:true,force:true});
  if(feedbackQuestion)await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state='open'",[owner.id,feedbackQuestion.id]);
