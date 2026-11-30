@@ -1,3 +1,4 @@
+import{coordinateLaunch}from'../packages/launch-coordinator.mjs';
 import{alertQuietTime}from'../packages/alert-policy.mjs';
 import{queueReminderDelivery}from'../packages/reminders.mjs';
 import{isWorkPause,pauseCallsForWork}from'../packages/work-pause.mjs';
@@ -16,6 +17,11 @@ const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/
 const chat=config.chatId;
 try{
  const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
+ if(config.launchCoordinator?.ownerApproved===true){
+  const {facts}=await buildFinancialContext({db,owner});
+  const launch=await coordinateLaunch(db,{config,owner,sourceFresh:alertSourceFresh(facts)});
+  if(launch.activated){console.log(JSON.stringify({automaticFinancialLaunchActivated:true}));owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];}
+ }
  let cleanupStatus='healthy';try{await cleanVoiceTemps('/var/lib/lucius/voice-tmp');}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
@@ -28,7 +34,15 @@ try{
  if(job.kind==='event_text'){await handleAlertText({db,ledger,owner,job,auth,config});message=null;}
  if(job.kind==='delivery_probe'){
   await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});
-  const probe=await prepareDeliveryProbe(db,{owner:owner.id,job});if(!probe.rescheduled)await ledger.finish(job);message=null;
+  let probe=await prepareDeliveryProbe(db,{owner:owner.id,job,prepareOnly:true});
+  if(probe.ready){
+   owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
+   try{const draft=await planReply({db,owner,auth,message:'Write a brief natural check-in greeting and invite any questions or concerns the owner wants to discuss. Do not introduce financial claims, a purchase alert, a reconciliation lecture, or unrelated account questions. Choose your own wording. No mutation.',conversationPhase:'delivery_probe'});
+   if(draft.intent)throw Error('unexpected_probe_mutation');
+   probe=await prepareDeliveryProbe(db,{owner:owner.id,job,bubbles:draft.bubbles});
+   }catch{await db.query("UPDATE jobs SET state='queued',due_at=now()+interval '15 minutes',lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);probe={rescheduled:true};console.log(JSON.stringify({inactivityProbeHeld:'generation_unavailable'}));}
+  }
+  if(!probe.rescheduled)await ledger.finish(job);message=null;
  }
 
  if(job.kind==='daily'&&job.payload.date!==localDate(new Date())){await ledger.finish(job);message=null;}
@@ -82,6 +96,23 @@ try{
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
  const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...(config.remindersEnabled===true?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  if(row.key==='setup:inactivity-delivery-check'){
+   const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
+   if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
+   const last=(await db.query("SELECT max(created_at) AS at FROM messages WHERE owner_id=$1 AND channel='text'",[row.owner_id])).rows[0].at;
+   if(!last||Date.now()-Date.parse(last)<24*3600000)return {allowed:false,reason:'inactivity_not_complete'};
+  }
+  if(row.key.startsWith('daily:')||row.key.startsWith('month-end:')){
+   if(row.key==='setup:inactivity-delivery-check'){
+   const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
+   if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
+   const last=(await db.query("SELECT max(created_at) AS at FROM messages WHERE owner_id=$1 AND channel='text'",[row.owner_id])).rows[0].at;
+   if(!last||Date.now()-Date.parse(last)<24*3600000)return {allowed:false,reason:'inactivity_not_complete'};
+  }
+  if(row.key.startsWith('daily:')&&row.key.slice(6)!==localDate(new Date()))return {allowed:false,cancel:true,reason:'expired_daily'};
+   const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
+   if(quiet.quiet)return {allowed:false,reason:'quiet_hours'};
+  }
   if(row.payload.reminderId){
    const reminder=(await db.query("SELECT state FROM jobs WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[row.owner_id,row.payload.reminderId])).rows[0];
    if(!reminder||reminder.state==='cancelled')return {allowed:false,cancel:true,reason:'cancelled_reminder'};

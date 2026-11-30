@@ -1,7 +1,12 @@
+import {applyAutomaticLaunch} from './launch-coordinator.mjs';
 import {readFile} from 'node:fs/promises';
 import {validateAlertPolicy} from './alert-policy.mjs';
 export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/lucius/owner.json'){
- const config=JSON.parse(await readFile(path,'utf8'));
+ let config=JSON.parse(await readFile(path,'utf8'));
+ if(config.launchCoordinator?.ownerApproved===true){
+  const {default:pg}=await import('pg');const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:1});
+  try{const owners=(await pool.query('SELECT settings FROM owners')).rows;if(owners.length===1)config=applyAutomaticLaunch(config,owners[0].settings.automaticLaunch);}finally{await pool.end();}
+ }
  if(typeof config.chatId!=='string'||!config.chatId||!/^\+[1-9]\d{7,14}$/.test(config.phone||''))throw Error('owner_configuration');
  for(const key of ['liveReplies','scheduledReports','liveCalls'])if(typeof config[key]!=='boolean')throw Error('feature_configuration');
  if(config.ownerRequestedCalls===undefined)config.ownerRequestedCalls=false;
