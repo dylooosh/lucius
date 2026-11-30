@@ -7,6 +7,7 @@ def emit(event):
 if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     config = json.loads(sys.stdin.readline())
     root = '/var/lib/lucius/voice-build'
+    from lucius_models import piper_model_path
     pj = root + '/build/pjproject-2.17'
     env = os.environ.copy()
     trace=config.get('assistantSpeechTrace')
@@ -24,7 +25,7 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
         'VOICE_SIP_CALLEE': config['callee'], 'VOICE_SIP_PROXY': 'sip:sip.linphone.org;transport=tls',
         'VOICE_PUBLIC_IP': config['publicIp'], 'VOICE_TTS': 'piper', 'VOICE_NORMAN_PROFILE': 'original',
         'VOICE_PIPER_BIN': root + '/venv/bin/piper',
-        'VOICE_PIPER_MODEL': root + '/.piper-voices/en_US-norman-medium.onnx',
+        'VOICE_PIPER_MODEL': piper_model_path(root,config.get('piperVoice','en_US-norman-medium')),
         'VOICE_NULL_AUDIO': '1', 'WHISPER_MODEL': root + '/.whisper-models/ggml-tiny.en.bin',
         'WHISPER_SERVER_MODEL': root + '/.whisper-models/ggml-tiny.en.bin',
         'VOICE_LOG_LEVEL': '0', 'VOICE_CONSOLE_LEVEL': '0',

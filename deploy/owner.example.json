@@ -7,5 +7,6 @@
   "sipCallee": "sip:REPLACE@sip.linphone.org",
   "publicIp": "REPLACE_WITH_VM_PUBLIC_IP",
   "ownerRequestedCalls": false,
-  "streamSpeech": false
+  "streamSpeech": false,
+  "piperVoice": "en_US-norman-medium"
 }

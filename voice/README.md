@@ -4,10 +4,12 @@ Original bridge, capture and synthesis adapters are Lucius source. `ringback.pat
 
 Install dependencies according to the reviewed upstream [Linux instructions](https://github.com/mohitbadwal/ringback/blob/dfadf47ef5f106079cb11d48daaa4da39825e140/docs/SETUP_LINUX.md). The bridge expects pjproject 2.17, whisper.cpp, ffmpeg and Piper under `/var/lib/lucius/voice-build`; it is not a complete portable installer. Piper and all other dependencies retain their own licenses. Piper's current implementation is GPL-3.0; separately installed packages are not relicensed by Lucius's MIT license.
 
-Selected speech model: `en_US-norman-medium`, 22,050 Hz. The upstream [model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/norman/medium/MODEL_CARD) identifies its training-source provenance. Verify downloaded artifacts rather than silently accepting another voice.
+The `piperVoice` setting selects an explicitly installed model: `en_US-norman-medium` (the compatibility default) or `en_US-joe-medium`, both at 22,050 Hz. The upstream [Norman model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/norman/medium/MODEL_CARD) and [Joe model card](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/joe/medium/MODEL_CARD) identify their training-source provenance. Verify downloaded artifacts rather than silently accepting another voice. Joe's current model requires Piper 1.5 or newer; use its model-provided inference defaults.
 
 - Norman ONNX SHA256: `b9739443232a80a59c7d18810dd856899bf16a7964725f5ab81ea49b1351cb71`
 - Norman JSON SHA256: `6c2db7f558a4a8deb9fe822583c1c5105f6c4e834dd0f9de8ad17a888ee9fe1d`
+- Joe ONNX SHA256: `abf4b998e34045cbd00eaf050de2de620f81ded6eb8b85a24b022a1c2b3f08d2`
+- Joe JSON SHA256: `9b91a652090ffa8a49e36569afa9acc8ead2b3a22a950e8e6ca11914f3e85d56`
 - Whisper tiny.en SHA256: `921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f`
 
 `python3 -m unittest discover -s voice -p 'test*.py'` runs synthetic endpoint and IPC checks without calling anyone. These do not establish actual phone, SIP, microphone or speech quality readiness.

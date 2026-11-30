@@ -7,5 +7,7 @@ export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/l
  if(typeof config.ownerRequestedCalls!=='boolean')throw Error('feature_configuration');
  if(config.streamSpeech===undefined)config.streamSpeech=false;
  if(typeof config.streamSpeech!=='boolean')throw Error('feature_configuration');
+ if(config.piperVoice===undefined)config.piperVoice='en_US-norman-medium';
+ if(!['en_US-norman-medium','en_US-joe-medium'].includes(config.piperVoice))throw Error('voice_configuration');
  return config;
 }

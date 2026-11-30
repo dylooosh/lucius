@@ -91,7 +91,7 @@ try{
  child.on('error',()=>emit({event:'ended',reason:'voice_unavailable'}));
  child.on('exit',()=>{closed=true;for(const p of pending.values())p.reject(Error('call_ended'));pending.clear();emit({event:'ended',reason:'disconnected'});});
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
- child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
+ child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,piperVoice:cfg.piperVoice,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
  for(;;){
   const event=await next();if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
   if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
