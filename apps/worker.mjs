@@ -51,9 +51,17 @@ try{
  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
  const reportDate=job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):job.kind==='month-end-correction'?job.payload.date:undefined;
  if(job.kind==='month-end-correction'){
-  const previous=(await db.query('SELECT facts FROM finance_snapshots WHERE owner_id=$1 AND period_key=$2 ORDER BY version DESC LIMIT 1',[owner.id,job.payload.periodKey])).rows[0];
-  const current=(await buildFinancialContext({db,owner,reportDate})).facts;
-  if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
+  const previous=(await db.query('SELECT facts,version FROM finance_snapshots WHERE owner_id=$1 AND period_key=$2 ORDER BY version DESC LIMIT 1',[owner.id,job.payload.periodKey])).rows[0];
+  if(previous){
+   const previousKey=Number(previous.version)===1?job.payload.periodKey:job.payload.periodKey+':correction:'+previous.version;
+   const delivery=(await db.query('SELECT state FROM outbox WHERE owner_id=$1 AND key=$2',[owner.id,previousKey])).rows[0];
+   if(delivery?.state!=='sent'){
+    await db.query("UPDATE jobs SET state='queued',due_at=now()+interval '15 minutes',lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);message=null;
+   }
+  }
+  if(message){const current=(await buildFinancialContext({db,owner,reportDate})).facts;
+   if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
+  }
  }
  if(message){
  const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});
