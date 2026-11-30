@@ -1,5 +1,5 @@
 import {randomUUID,createHash} from 'node:crypto';
-import {money,localDate} from './finance.mjs';
+import {money} from './finance.mjs';
 import {paymentAlertCandidates} from './alert-policy.mjs';
 export const paymentRevision=tx=>createHash('sha256').update(JSON.stringify([tx.id,tx.amountCents,tx.date,tx.merchant||null,tx.kind,!!tx.pending,!!tx.removed])).digest('hex');
 
@@ -9,8 +9,8 @@ export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFre
  if(policy?.enabled!==true||!sourceFresh||!Number.isFinite(Date.parse(policy.activatedAt)))return {events:0,jobs:0};
  return db.transaction(async tx=>{
   await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
-  const rules=(await tx.query('SELECT definition FROM rules WHERE owner_id=$1 AND revoked_at IS NULL AND effective_date<=$2',[owner,localDate(now)])).rows;
-  const expectedIds=transactions.filter(t=>rules.some(r=>r.definition.action==='suppress_routine_questions'&&r.definition.merchant===t.merchant)).map(t=>t.id);
+  // A question-suppression rule is not approval of future large payments.
+  const expectedIds=[];
   const candidates=paymentAlertCandidates(transactions,policy,{sourceFresh,now,expectedIds});
   let events=0,jobs=0,changed=false;
   const eligible=new Set(candidates.map(c=>c.transactionId));

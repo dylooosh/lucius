@@ -1,4 +1,4 @@
-import {assertCents,localDate} from './finance.mjs';
+import {assertCents,localDate,categoryAmount} from './finance.mjs';
 
 // These facts describe the reporting period, never an instruction to notify,
 // move money, or treat a historical purchase as newly discovered.
@@ -22,7 +22,7 @@ export function reportInsights({transactions,facts,previousReport=null,now=new D
   // The baseline is the last issued review, with its original as-of time.
   // It is deliberately not described as a fresh calculation of that month.
   const prior=previousReport.facts;
-  const changes=[...new Set([...Object.keys(prior.categories),...Object.keys(facts.categories)])].map(category=>({category,currentCents:facts.categories[category]||0,previousCents:prior.categories[category]||0,changeCents:assertCents((facts.categories[category]||0)-(prior.categories[category]||0))})).filter(row=>row.changeCents!==0).sort((a,b)=>Math.abs(b.changeCents)-Math.abs(a.changeCents)||a.category.localeCompare(b.category)).slice(0,3);
+  const changes=[...new Set([...Object.keys(prior.categories),...Object.keys(facts.categories)])].map(category=>({category,currentCents:categoryAmount(facts.categories,category),previousCents:categoryAmount(prior.categories,category),changeCents:assertCents(categoryAmount(facts.categories,category)-categoryAmount(prior.categories,category))})).filter(row=>row.changeCents!==0).sort((a,b)=>Math.abs(b.changeCents)-Math.abs(a.changeCents)||a.category.localeCompare(b.category)).slice(0,3);
   result.comparison={available:true,basis:'previously_reported_closed_month',previousPeriod:prior.window.start.slice(0,7),previousReportVersion:Number(previousReport.version),previousReportAsOf:previousReport.created_at,totalChangeCents:assertCents(facts.spentCents-prior.spentCents),categoryChanges:changes};
  }
  return result;

@@ -2,6 +2,15 @@ import{createHash}from'node:crypto';
 import{localDate,money}from'./finance.mjs';
 const day=86400000,add=(date,n)=>new Date(Date.parse(date+'T00:00Z')+n*day).toISOString().slice(0,10);
 const median=values=>{const a=[...values].sort((a,b)=>a-b);return Math.round((a[Math.floor((a.length-1)/2)]+a[Math.floor(a.length/2)])/2);};
+function typicalAmount(rows,entryType){
+ const amounts=rows.map(r=>r.amountCents),historicalMedianCents=median(amounts);
+ if(entryType==='income'&&rows.length>=6){
+  const recent=amounts.slice(-3),previous=median(amounts.slice(0,-3)),current=median(recent);
+  if(current>0&&Math.max(...recent)-Math.min(...recent)<=current*.1&&Math.abs(current-previous)>previous*.15)
+   return{amountCents:current,amountBasis:'recent_stable_payroll',amountObservations:3,historicalMedianCents};
+ }
+ return{amountCents:historicalMedianCents,amountBasis:'historical_median',amountObservations:rows.length,historicalMedianCents};
+}
 const distance=(a,b)=>Math.round((Date.parse(a)-Date.parse(b))/day);
 const normalized=value=>String(value||'').toUpperCase().replace(/\d+/g,'#').replace(/[^A-Z#]+/g,' ').trim();
 const monthDate=(date,offset,dateOfMonth)=>{const d=new Date(date+'T00:00Z');d.setUTCDate(1);d.setUTCMonth(d.getUTCMonth()+offset);const last=new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate();return new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth(),Math.min(last,dateOfMonth))).toISOString().slice(0,10);};
@@ -36,7 +45,7 @@ export function inferRecurringFlows({transactions,accounts,now=new Date().toISOS
   const overdue=distance(today,last.date)>interval+7;
   if(overdue)continue;
   const id='inferred:'+createHash('sha256').update(group.key).digest('hex').slice(0,20);
-  patterns.push({id,accountId:group.accountId,label:group.label,entryType:group.entryType,cadence,anchors,intervalDays:interval,amountCents:typical,minimumCents:Math.min(...amounts),maximumCents:Math.max(...amounts),lastDate:last.date,dayOfMonth:median(days),dateUncertaintyDays:Math.max(2,Math.min(5,Math.max(...gaps.map(g=>Math.abs(g-interval))))),confidence:rows.length>=(group.entryType==='income'?4:3)?'high':'low',observations:rows.length,evidenceTransactionIds:rows.flatMap(r=>r.ids),source:'observed_transaction_pattern',estimated:true,confirmed:false});
+  patterns.push({id,accountId:group.accountId,label:group.label,entryType:group.entryType,cadence,anchors,intervalDays:interval,...typicalAmount(rows,group.entryType),minimumCents:Math.min(...amounts),maximumCents:Math.max(...amounts),lastDate:last.date,dayOfMonth:median(days),dateUncertaintyDays:Math.max(2,Math.min(5,Math.max(...gaps.map(g=>Math.abs(g-interval))))),confidence:rows.length>=(group.entryType==='income'?4:3)?'high':'low',observations:rows.length,evidenceTransactionIds:rows.flatMap(r=>r.ids),source:'observed_transaction_pattern',estimated:true,confirmed:false});
  }
  return {patterns:patterns.sort((a,b)=>a.id.localeCompare(b.id)).map((p,i)=>({...p,factRefs:{typical:'recurrence.'+i+'.typical',minimum:'recurrence.'+i+'.minimum',maximum:'recurrence.'+i+'.maximum',range:'recurrence.'+i+'.range'}})),asOf:now,historyFrom:from,basis:'observed_patterns_not_payment_instructions',unmodeled:'Unseen bills, discretionary spending and changes in payroll are not fully modeled.'};
 }

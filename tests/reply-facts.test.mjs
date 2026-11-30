@@ -1,5 +1,9 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {replyFacts,renderReply} from '../packages/reply-facts.mjs';
+test('Literal braces in an untrusted display value cannot break reference parsing or trigger recursive interpolation',()=>{
+ assert.equal(renderReply('Merchant: {{merchant}}.',{merchant:'Fixture {Store} {{remaining}}'}),'Merchant: Fixture {Store} {{remaining}}.');
+ assert.throws(()=>renderReply('Merchant: {{merchant}.',{merchant:'Fixture'}),/invalid_fact_reference/);
+});
 test('Replies render only available named amounts and cannot invent a completed mutation',()=>{
  const refs=replyFacts({allocation:{rent:123400},facts:{budgetCents:234500,complete:false,spentCents:10000,remainingCents:190000}});
  assert.equal(renderReply('Rent: {{allocation.rent}}.',refs),'Rent: $1,234.00.');

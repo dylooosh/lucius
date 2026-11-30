@@ -5,6 +5,14 @@ const tx=(id,date,amountCents,merchant,kind='spending')=>({id,date,accountId:'ch
 const history=[...['2026-09-15','2026-09-30','2026-10-15','2026-10-30','2026-11-13','2026-11-30'].map((date,i)=>tx('pay-'+i,date,-(230000+i%2*5000),'Fixture Employer Payroll','income')),...['2026-09-01','2026-10-01','2026-11-01'].map((date,i)=>tx('rent-'+i,date,100000+i*5000,'Fixture Property','rent'))];
 const balances=[{accountId:'checking',snapshotId:'cached-snapshot',currency:'USD',availableCents:50000,currentCents:50000,observedAt:now,providerUpdatedAt:null,stale:false}];
 const policy={enabled:true,textThresholdCents:12000,callThresholdCents:26000,thresholdComparison:'strictly_greater_than',quietHours:{timeZone:'America/Los_Angeles',startMinute:0,endMinute:420},quietHoursBypass:false,excludedKinds:['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer'],activatedAt:'2026-09-01T00:00Z',callCap:3,callCooldownMs:3600000};
+test('A sustained payroll change updates the central estimate while retaining historical uncertainty and evidence',()=>{
+ const dates=['2026-09-15','2026-09-30','2026-10-15','2026-10-30','2026-11-13','2026-11-30'];
+ const learn=amounts=>inferRecurringFlows({transactions:dates.map((date,i)=>tx('pay-change-'+i,date,-amounts[i],'Fixture Payroll','income')),accounts,now}).patterns[0];
+ const raised=learn([140000,141000,139000,230000,230001,229999]);
+ assert.equal(raised.amountCents,230000);assert.equal(raised.amountBasis,'recent_stable_payroll');assert.equal(raised.minimumCents,139000);assert.equal(raised.observations,6);assert.equal(raised.confirmed,false);
+ const reduced=learn([230000,230001,229999,140000,141000,139000]);assert.equal(reduced.amountCents,140000);
+ const bonus=learn([140000,140000,140000,140000,140000,300000]);assert.equal(bonus.amountBasis,'historical_median');assert.equal(bonus.amountCents,140000);
+});
 test('Variable payroll and rent become evidence-backed estimates without fixed dates or confirmed schedule mutations',()=>{
  const before=JSON.stringify(history),learning=inferRecurringFlows({transactions:history,accounts,now});assert.equal(learning.patterns.length,2);
  const salary=learning.patterns.find(p=>p.entryType==='income');assert.equal(salary.cadence,'semimonthly');assert.equal(salary.minimumCents,230000);assert.equal(salary.maximumCents,235000);assert.equal(salary.confirmed,false);

@@ -83,15 +83,15 @@ test('A confirmed excluded purpose cancels a payment alert immediately, without 
   assert.equal((await f.db.query("SELECT count(*) FROM jobs WHERE state='cancelled'")).rows[0].count,2);
  }finally{await f.db.close();}
 });
-test('An inbound answer awaiting processing prevents dialing, and an exact routine rule suppresses size-based alerts',async()=>{
+test('An inbound answer awaiting processing prevents dialing, while routine-question rules cannot mute important payment alerts',async()=>{
  const f=await fixture();try{
   const job=await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_call']});
   await f.ledger.enqueue('owner','inbound','inbound_text',{},now);
   assert.equal((await claimAlertCall(f.db,{...f,job})).reason,'pending_owner_message');
   await f.db.exec("UPDATE jobs SET state='done' WHERE kind='inbound_text'");
   await f.db.query("INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES('owner','routine',1,$1,'2026-11-01')",[{action:'suppress_routine_questions',merchant:'Synthetic merchant'}]);
-  assert.equal((await claimAlertCall(f.db,{...f,job})).allowed,false);
-  await queuePaymentAlerts({...f,owner:'owner'});assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'resolved');
+  assert.equal((await claimAlertCall(f.db,{...f,job})).allowed,true);
+  await queuePaymentAlerts({...f,owner:'owner'});assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'open');
  }finally{await f.db.close();}
 });
 test('GPT writes a natural alert question while the backend binds it to the exact current payment',async()=>{

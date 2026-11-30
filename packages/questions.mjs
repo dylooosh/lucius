@@ -6,9 +6,12 @@ const onboarding=[
  ['obligations','What are the due dates and required amounts for rent, your car payment, and upcoming credit-card payments?'],
  ['refund-policy','Should refunds reduce spending in the month the refund posts, or correct the original purchase month?'],
 ];
-export async function ensureQuestions(db,owner,transactions,{now=new Date(),rules=[]}={}){
+export async function ensureQuestions(db,owner,transactions,{now=new Date(),rules=[],inferCashFlow=false}={}){
  const date=localDate(now);
- for(const [key,text]of onboarding)await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3) ON CONFLICT DO NOTHING",[owner,'onboarding:'+key,text]);
+ for(const [key,text]of onboarding){
+  if(inferCashFlow&&['income','obligations'].includes(key)){await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state IN ('open','deferred')",[owner,'onboarding:'+key]);continue;}
+  await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3) ON CONFLICT DO NOTHING",[owner,'onboarding:'+key,text]);
+ }
  for(const tx of transactions){
   // Provider revisions, removals and owner annotations can settle an existing
   // classification question without manufacturing an owner answer.

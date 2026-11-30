@@ -15,3 +15,9 @@ test('legacy nested and current flat payloads share a stable deduplication key',
  assert.deepEqual(ownerTextEvent(flat,cfg),ownerTextEvent(legacy,cfg));
  assert.equal(ownerTextEvent({...legacy,data:{...legacy.data,from_handle:{...sender,handle:'+12025550199'}}},cfg),null);
 });
+test('Authenticated history applies the same owner, text-length and malformed-part guards as live ingress',async()=>{
+ const {ownerHistoryEvent}=await import('../packages/linq-events.mjs'),cfg={chatId:'chat',phone:'+12025550123'};
+ const message={id:'msg',chat_id:'chat',created_at:'2026-11-28T20:00:00Z',from_handle:{handle:cfg.phone,is_me:false},parts:[null,{type:'text',value:7},{type:'text',value:'Valid owner answer'}]};
+ assert.equal(ownerTextEvent(ownerHistoryEvent(message,cfg),cfg).text,'Valid owner answer');
+ for(const row of [{...message,is_from_me:true},{...message,chat_id:'other'},{...message,from_handle:{handle:'+12025550199'}},{...message,created_at:'invalid'},{...message,parts:[{type:'text',value:'x'.repeat(20001)}]}])assert.equal(ownerHistoryEvent(row,cfg),null);
+});

@@ -14,8 +14,8 @@ export async function checkAlert(db,{owner,job,policy,transactions,forecasts=[],
  if(cashFlow&&event.evidence.accountId!==job.payload.cashFlowAccountId)return {allowed:false,reason:'invalid_alert_identity'};
  const currentForecast=forecasts.find(f=>f.accountId===job.payload.cashFlowAccountId);
  if(!cashFlow&&(event?.evidence.kind!=='payment_review'||event.evidence.transactionId!==job.payload.transactionId))return {allowed:false,reason:'invalid_alert_identity'};
- const rules=(await db.query("SELECT definition FROM rules WHERE owner_id=$1 AND revoked_at IS NULL AND effective_date<=$2",[owner.id,localDate(now)])).rows;
- const expected=rules.some(r=>r.definition.action==='suppress_routine_questions'&&r.definition.merchant===currentTransaction?.merchant);
+ // Routine-question suppression never grants payment-alert suppression.
+ const expected=false;
  if(job.kind==='event_call'&&(await db.query("SELECT id FROM jobs WHERE owner_id=$1 AND kind='inbound_text' AND state IN ('queued','running') LIMIT 1",[owner.id])).rows.length)return {allowed:false,reason:'pending_owner_message',retryAt:new Date(Date.parse(now)+30000).toISOString()};
  const reservations=(await db.query("SELECT source_id,detail FROM audit_log WHERE owner_id=$1 AND action='alert_call_reserved' AND source_id<>$2",[owner.id,excludeReservation||''])).rows;
  const callsToday=reservations.filter(r=>r.detail.localDate===localDate(now)).length;

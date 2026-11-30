@@ -14,6 +14,7 @@ export function assertCents(value) {
   return value;
 }
 export function money(value) { return new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(assertCents(value)/100); }
+export function categoryAmount(categories,key){return Object.hasOwn(categories||{},key)?assertCents(categories[key]):0;}
 export function monthWindow(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('invalid_date');
   const [year, month, day] = date.split('-').map(Number);
@@ -26,6 +27,13 @@ export function previousMonth(date) {
   monthWindow(date);
   const [y,m] = date.split('-').map(Number);
   return monthWindow(`${m === 1 ? y-1 : y}-${String(m === 1 ? 12 : m-1).padStart(2,'0')}-01`);
+}
+export function strictInstant(value){
+  if(typeof value!=='string')throw Error('invalid_timestamp');
+  const parts=/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-](\d{2}):(\d{2}))$/i.exec(value);
+  if(!parts)throw Error('invalid_timestamp');monthWindow(parts[1]);
+  if(Number(parts[2])>23||Number(parts[3])>59||Number(parts[4]||0)>59||Number(parts[6]||0)>14||Number(parts[7]||0)>59||Number(parts[6]||0)===14&&Number(parts[7]||0)!==0)throw Error('invalid_timestamp');
+  const parsed=Date.parse(value);if(!Number.isFinite(parsed))throw Error('invalid_timestamp');return parsed;
 }
 export function reconcile(existing, delta, { baseline = false, observedAt }) {
   // Pure staged application: caller commits the result and cursor together.
@@ -53,8 +61,9 @@ export function snapshot({ transactions, budgetCents, date, coverage, watermark 
   const active = transactions.filter(tx => !tx.removed);
   const included = active.filter(tx => !tx.pending && tx.date >= window.start && tx.date < window.end && ['spending','refund'].includes(tx.kind));
   const spentCents = included.reduce((sum, tx) => assertCents(sum + assertCents(tx.amountCents)), 0);
-  const categories = {};
-  for (const tx of included) categories[tx.category || 'Uncategorized'] = (categories[tx.category || 'Uncategorized'] || 0) + tx.amountCents;
+  const categoryTotals = new Map();
+  for (const tx of included){const category=tx.category||'Uncategorized';categoryTotals.set(category,assertCents((categoryTotals.get(category)||0)+tx.amountCents));}
+  const categories=Object.fromEntries(categoryTotals);
   const complete = coverage.length > 0 && coverage.every(x => x.initialized && !x.error && x.ingestedAt && x.providerUpdatedAt && !x.stale);
   const newPurchases = active.filter(tx => !tx.pending && tx.kind === 'spending' && !tx.knownAtBaseline && tx.firstSeen > watermark);
   return { date, window, budgetCents, spentCents, remainingCents: budgetCents-spentCents,

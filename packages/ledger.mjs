@@ -115,16 +115,20 @@ export class Ledger {
           await tx.query("UPDATE questions SET state='deferred',due_at=$3 WHERE owner_id=$1 AND id=$2",[owner,q,intent.until]);
           await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q]);
         }
-      } else if (intent.type === 'annotate_transaction') {
-        const matches=(await tx.query('SELECT id FROM transactions WHERE owner_id=$1 AND id=$2',[owner,intent.transactionId])).rows;
+      } else if (['annotate_transaction','annotate_transactions'].includes(intent.type)) {
+       for(const entry of intent.type==='annotate_transactions'?intent.entries:[intent]){
+        const annotation={type:'annotate_transaction',...entry};
+        const matches=(await tx.query('SELECT id FROM transactions WHERE owner_id=$1 AND id=$2',[owner,annotation.transactionId])).rows;
         if (matches.length!==1) throw new Error('ambiguous_transaction');
-        const transaction=(await tx.query('SELECT data FROM transactions WHERE owner_id=$1 AND id=$2',[owner,intent.transactionId])).rows[0].data;
-        if((intent.purpose==='refund'||intent.purpose==='income')&&transaction.amountCents>=0)throw Error('purpose_sign_mismatch');
-        if(intent.purpose==='spending'&&transaction.amountCents<0)throw Error('purpose_sign_mismatch');
-        await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,intent.transactionId,intent.purpose,messageId,expectedVersion+1]);
-        await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,'purpose:'+intent.transactionId,content]);
-        await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+intent.transactionId]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+intent.transactionId]);
+        const transaction=(await tx.query('SELECT data FROM transactions WHERE owner_id=$1 AND id=$2',[owner,annotation.transactionId])).rows[0].data;
+        if((annotation.purpose==='refund'||annotation.purpose==='income')&&transaction.amountCents>=0)throw Error('purpose_sign_mismatch');
+        if(annotation.purpose==='spending'&&transaction.amountCents<0)throw Error('purpose_sign_mismatch');
+        await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,annotation.transactionId,annotation.purpose,messageId,expectedVersion+1]);
+        await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,'purpose:'+annotation.transactionId,content]);
+        await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+annotation.transactionId]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+annotation.transactionId]);
+        if(intent.type==='annotate_transactions')await saveTransactionCategory(tx,{owner,intent:annotation,sourceMessage:messageId,version:expectedVersion+1});
+       }
       } else if (['acknowledge_event','acknowledge_events'].includes(intent.type)) {
        for(const eventId of intent.type==='acknowledge_events'?intent.eventIds:[intent.eventId]){
         await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,eventId]);

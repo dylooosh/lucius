@@ -37,6 +37,7 @@ try{
   owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
  }
  let cleanupStatus='healthy';try{await cleanVoiceTemps('/var/lib/lucius/voice-tmp');}catch{cleanupStatus='error';}
+ try{await cleanVoiceTemps('/var/lib/lucius/voice-diagnostics',{olderThanMs:48*3600000});}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
@@ -101,11 +102,11 @@ try{
   }
  }
  if(message){
- const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});
+ const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
  if(job.kind==='inbound_text'){
  const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
- if(committed?.saved&&['answer_question','annotate_transaction','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent?.type)){
-  try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});}
+ if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent?.type)){
+  try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});}
   catch{console.log(JSON.stringify({committedTextReceiptPreserved:true}));}
  }
 
@@ -123,7 +124,11 @@ try{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
- const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%','operational:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  if(row.payload.operational){
+   const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
+   return {allowed:!quiet.quiet,reason:quiet.quiet?'quiet_hours':null};
+  }
   if(row.key==='setup:inactivity-delivery-check'){
    if(alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return {allowed:false,reason:'quiet_hours'};
    const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];

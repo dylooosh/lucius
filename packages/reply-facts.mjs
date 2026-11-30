@@ -3,6 +3,11 @@ import {money} from './finance.mjs';
 // Monetary prose is rendered from named ledger facts; model arithmetic is rejected.
 export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  const refs={};
+ if(Number.isSafeInteger(facts.spentCents))refs.postedSubtotal=money(facts.spentCents);
+ if(!facts.complete&&facts.insights){
+  for(const [index,entry]of facts.insights.rankedCategories.entries())refs['report.knownCategory.'+index]=money(entry.netCents);
+  for(const [index,entry]of facts.insights.largestPurchases.entries())refs['report.knownPurchase.'+index]=money(entry.amountCents);
+ }
  for(const balance of balances.filter(b=>!b.stale&&b.currency==='USD')){
   for(const [field,key]of [['availableCents','available'],['currentCents','current'],['limitCents','limit']])if(balance[field]!=null)refs['balance.'+balance.accountId+'.'+key]=money(balance[field]);
  }
@@ -40,23 +45,24 @@ export function renderReply(template,refs,{intent=null,allowConversationQuestion
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(hasForbiddenFinancialAction(template))throw Error('unsupported_financial_action_claim');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
- const permitted={confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
+ const permitted={confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],annotate_transactions:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
  const claims=permitted.reduce((value,verb)=>value.replace(new RegExp('\\b'+verb+'\\b','gi'),''),template);
  if(hasUncommittedCompletion(claims))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
  if(questions.length>1||(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?')))throw Error('untracked_question');
+ if(/[{}]/.test(template.replace(/\{\{([^{}]+)\}\}/g,'')))throw Error('invalid_fact_reference');
  const rendered=template.replace(/\{\{([^{}]+)\}\}/g,(_,key)=>{
   if(!Object.hasOwn(refs,key))throw Error('unknown_fact_reference');return refs[key];
  });
- if(/[{}]/.test(rendered))throw Error('invalid_fact_reference');
  return rendered;
 }
 export function committedAcknowledgement(intent,{channel='text'}={}){
- if(channel==='voice'&&['answer_question','annotate_transaction'].includes(intent.type))return "All right, I've got that.";
+ if(channel==='voice'&&['answer_question','annotate_transaction','annotate_transactions'].includes(intent.type))return "All right, I've got that.";
  return {
   answer_question:'Saved your answer.',
   annotate_transaction:'Saved the transaction note.',
+  annotate_transactions:'Saved those transaction notes.',
   defer_questions:'Deferred those questions. They remain unresolved.',
   acknowledge_event:'Acknowledged.',
   acknowledge_events:'Got it.',

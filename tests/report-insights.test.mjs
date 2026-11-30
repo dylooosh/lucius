@@ -26,7 +26,7 @@ test('Comparisons require two reconciled closed periods and identify the issued 
 test('Provisional categories and arbitrary mismatched transaction evidence cannot supply finalized monetary prose',()=>{
  const txs=[purchase('x',20000)],facts={...make(txs),complete:false};facts.insights=reportInsights({transactions:txs,facts});
  assert.equal(facts.insights.status,'provisional');
- const refs=replyFacts({facts});assert.throws(()=>renderReply('The highest category was {{report.category.0}}.',refs),/unknown_fact_reference/);
+ const refs=replyFacts({facts});assert.equal(refs['report.knownCategory.0'],'$200.00');assert.equal(refs['report.knownPurchase.0'],'$200.00');assert.throws(()=>renderReply('The highest category was {{report.category.0}}.',refs),/unknown_fact_reference/);
  assert.throws(()=>reportInsights({transactions:[],facts}),/missing_report_transaction/);
  assert.throws(()=>reportInsights({transactions:[txs[0],txs[0]],facts}),/ambiguous_report_transaction/);
  assert.throws(()=>reportInsights({transactions:txs,facts:{...facts,spentCents:999}}),/report_total_mismatch/);

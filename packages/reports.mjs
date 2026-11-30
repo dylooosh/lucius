@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { previousMonth, snapshot, money, localDate } from './finance.mjs';
+import { previousMonth, snapshot, money, localDate,categoryAmount } from './finance.mjs';
 const clockParts = instant => Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
 export async function scheduleReports(ledger, owner, instant, { dailyHour=19, monthEndHour=9, enabled=false, monthEndGraceDays=3 }={}) {
   if (!enabled) return [];
@@ -27,7 +27,7 @@ export function renderMonthEnd(facts) {
 }
 export function materialReportChange(previous,facts,threshold){
  if(!Number.isSafeInteger(threshold)||threshold<=0)return false;
- const categoryChanged=[...new Set([...Object.keys(previous.categories||{}),...Object.keys(facts.categories||{})])].some(category=>Math.abs((previous.categories?.[category]||0)-(facts.categories?.[category]||0))>=threshold);
+ const categoryChanged=[...new Set([...Object.keys(previous.categories||{}),...Object.keys(facts.categories||{})])].some(category=>Math.abs(categoryAmount(previous.categories,category)-categoryAmount(facts.categories,category))>=threshold);
  return previous.complete!==facts.complete||previous.budgetCents!==facts.budgetCents||Math.abs(previous.spentCents-facts.spentCents)>=threshold||categoryChanged;
 }
 export async function scheduleCorrections({db,ledger,owner,factsForDate,now=new Date().toISOString(),enabled=false,thresholdCents}){
