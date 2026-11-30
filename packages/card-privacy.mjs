@@ -3,6 +3,7 @@ export function cardSafeText(value){
 }
 export function cardSafeLabel(value){return cardSafeText(value).replace(/\s*[(\[]?\d{4}[)\]]?\s*$/,'').trim();}
 export function cardSafeContext(value,key=''){
+ if(value instanceof Date)return value.toISOString();
  if(typeof value==='string')return /^(?:label|name)$/.test(key)?cardSafeLabel(value):cardSafeText(value);
  if(Array.isArray(value))return value.map(v=>cardSafeContext(v));
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,cardSafeContext(v,k)]));

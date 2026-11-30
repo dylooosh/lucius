@@ -27,8 +27,9 @@ export async function coordinateLaunch(db,{config,owner,sourceFresh,now=new Date
   return {...result,activated:true};
  });
 }
-export function applyAutomaticLaunch(config,activation){
+export function applyAutomaticLaunch(config,activation,reminderGate=null){
  const grant=config.launchCoordinator;
  if(grant?.ownerApproved!==true||activation?.authorizationId!==grant.authorizationId||!Number.isFinite(Date.parse(activation.activatedAt)))return config;
- return {...config,scheduledReports:grant.enableScheduledReports===true,liveCalls:true,alertPolicy:{...config.alertPolicy,enabled:true,activatedAt:activation.activatedAt}};
+ const matchingReminderGate=grant.finalReminderAcceptance===true&&reminderGate?.authorizationId===grant.authorizationId&&reminderGate.status!=='failed'&&(reminderGate.status==='passed'||!reminderGate.expiresAt||Date.parse(reminderGate.expiresAt)>Date.now());
+ return {...config,remindersEnabled:matchingReminderGate&&reminderGate.status==='passed',reminderAcceptanceIds:matchingReminderGate?[reminderGate.deliveryId,reminderGate.cancelId].filter(Boolean):[],scheduledReports:grant.enableScheduledReports===true,liveCalls:true,alertPolicy:{...config.alertPolicy,enabled:true,activatedAt:activation.activatedAt}};
 }

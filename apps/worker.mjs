@@ -1,3 +1,4 @@
+import{advanceReminderGate}from'../packages/reminder-launch-gate.mjs';
 import{coordinateLaunch}from'../packages/launch-coordinator.mjs';
 import{alertQuietTime}from'../packages/alert-policy.mjs';
 import{queueReminderDelivery}from'../packages/reminders.mjs';
@@ -22,15 +23,25 @@ try{
   const launch=await coordinateLaunch(db,{config,owner,sourceFresh:alertSourceFresh(facts)});
   if(launch.activated){console.log(JSON.stringify({automaticFinancialLaunchActivated:true}));owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];}
  }
+ if(config.alertPolicy?.enabled&&config.launchCoordinator?.finalReminderAcceptance===true){
+  try{await advanceReminderGate({db,config,owner,auth});}catch(error){
+   const started=new Date(),failures=(owner.settings.reminderAcceptance?.failures||0)+1,delay=error.message==='invalid_reminder_cancel_plan'?60000:15*60000,initial={authorizationId:config.launchCoordinator.authorizationId,createdAt:started.toISOString(),expiresAt:new Date(started.getTime()+86400000).toISOString()};
+   await db.query("UPDATE owners SET settings=jsonb_set(settings,'{reminderAcceptance}',COALESCE(settings->'reminderAcceptance',$2::jsonb)||$3::jsonb),version=version+1 WHERE id=$1",[owner.id,JSON.stringify(initial),JSON.stringify({failures,...(failures>=3?{status:'failed'}:{}),nextAttemptAt:new Date(started.getTime()+delay).toISOString()})]);
+   await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'reminder_launch_gate',$2,now(),'acceptance_validation_or_inference') ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now(),error_class=excluded.error_class",[owner.id,failures>=3?'error':'degraded']);
+   console.log(JSON.stringify({reminderAcceptanceHeld:'validation_or_inference'}));
+  }
+  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
+ }
  let cleanupStatus='healthy';try{await cleanVoiceTemps('/var/lib/lucius/voice-tmp');}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...(config.remindersEnabled===true?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  if(job){
  if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
- if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy});message=null;}
+ if(job.kind==='reminder'&&config.remindersEnabled!==true&&!config.reminderAcceptanceIds?.includes(job.id)){await db.query("UPDATE jobs SET state='held' WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner.id,job.id,job.lease_token]);message=null;}
+ else if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy});message=null;}
  if(job.kind==='event_text'){await handleAlertText({db,ledger,owner,job,auth,config});message=null;}
  if(job.kind==='delivery_probe'){
   await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});
@@ -95,7 +106,7 @@ try{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
- const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...(config.remindersEnabled===true?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
   if(row.key==='setup:inactivity-delivery-check'){
    const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
    if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
@@ -114,6 +125,8 @@ try{
    if(quiet.quiet)return {allowed:false,reason:'quiet_hours'};
   }
   if(row.payload.reminderId){
+   const current=await runtimeConfig();
+   if(!current.remindersEnabled&&row.payload.reminderId!==current.reminderAcceptanceIds?.[0])return {allowed:false,reason:'reminder_gate_pending'};
    const reminder=(await db.query("SELECT state FROM jobs WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[row.owner_id,row.payload.reminderId])).rows[0];
    if(!reminder||reminder.state==='cancelled')return {allowed:false,cancel:true,reason:'cancelled_reminder'};
    const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
