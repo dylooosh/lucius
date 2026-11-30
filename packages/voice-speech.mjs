@@ -1,3 +1,4 @@
+import{cardSafeText}from'./card-privacy.mjs';
 import {localDate,monthWindow} from './finance.mjs';
 const small=['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve','thirteen','fourteen','fifteen','sixteen','seventeen','eighteen','nineteen'];
 const tens=['','','twenty','thirty','forty','fifty','sixty','seventy','eighty','ninety'];
@@ -11,6 +12,7 @@ const ordinals=['','first','second','third','fourth','fifth','sixth','seventh','
 const ordinal=day=>day<=20?ordinals[day]:day===30?'thirtieth':(day<30?'twenty':'thirty')+'-'+ordinals[day%10];
 const months=['January','February','March','April','May','June','July','August','September','October','November','December'];
 export function formatSpeechText(text,{currentYear=Number(localDate(new Date()).slice(0,4))}={}){
+ text=cardSafeText(text);
  let result=text.replace(/(-?)\$\s*(-?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?(?!\d|[,.]\d)/g,(_,a,b,dollars,fraction)=>{
   const whole=BigInt(dollars.replaceAll(',','')),cents=Number(fraction||0);
   const sign=a||b?'minus ':'';
