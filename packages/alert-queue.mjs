@@ -1,0 +1,61 @@
+import {randomUUID,createHash} from 'node:crypto';
+import {money,localDate} from './finance.mjs';
+import {paymentAlertCandidates} from './alert-policy.mjs';
+export const paymentRevision=tx=>createHash('sha256').update(JSON.stringify([tx.id,tx.amountCents,tx.date,tx.merchant||null,tx.kind,!!tx.pending,!!tx.removed])).digest('hex');
+
+// Queueing is separate from delivery. Workers must recheck the current source,
+// question, policy, quiet hours and call reservations immediately before acting.
+export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFresh,now=new Date().toISOString()}){
+ if(policy?.enabled!==true||!sourceFresh||!Number.isFinite(Date.parse(policy.activatedAt)))return {events:0,jobs:0};
+ return db.transaction(async tx=>{
+  await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
+  const rules=(await tx.query('SELECT definition FROM rules WHERE owner_id=$1 AND revoked_at IS NULL AND effective_date<=$2',[owner,localDate(now)])).rows;
+  const expectedIds=transactions.filter(t=>rules.some(r=>r.definition.action==='suppress_routine_questions'&&r.definition.merchant===t.merchant)).map(t=>t.id);
+  const candidates=paymentAlertCandidates(transactions,policy,{sourceFresh,now,expectedIds});
+  let events=0,jobs=0,changed=false;
+  const eligible=new Set(candidates.map(c=>c.transactionId));
+  const existingEvents=(await tx.query("SELECT id,evidence FROM events WHERE owner_id=$1 AND status='open' AND evidence->>'kind'='payment_review'",[owner])).rows;
+  for(const event of existingEvents){
+   if(eligible.has(event.evidence.transactionId))continue;
+   // Only a successful current-source reconciliation can withdraw an alert.
+   // Missing source coverage must never look like an answered question.
+   await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2",[owner,event.id]);
+   await tx.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND event_id=$2 AND state IN ('open','deferred')",[owner,event.id]);
+   await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state IN ('queued','running')",[owner,event.id]);
+   await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->'alert'->>'eventId'=$2 AND state='queued'",[owner,event.id]);
+   changed=true;
+  }
+  for(const candidate of candidates){
+   const eventId=candidate.key,questionId='alert:'+candidate.transactionId;
+   const existing=(await tx.query('SELECT status,evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,eventId])).rows[0];
+   if(existing&&existing.status!=='open')continue;
+   const revision=paymentRevision(transactions.find(t=>t.id===candidate.transactionId));
+   const evidence={kind:'payment_review',...candidate,paymentRevision:revision,observedAt:now};
+   const description=`${money(candidate.amountCents)} ${candidate.merchant||'payment'} on ${candidate.date}`;
+   const inserted=await tx.query("INSERT INTO events(owner_id,id,logical_key,severity,evidence) VALUES($1,$2,$2,'important',$3) ON CONFLICT DO NOTHING RETURNING id",[owner,eventId,evidence]);
+   if(inserted.rows.length){
+    events++;
+    await tx.query("INSERT INTO questions(owner_id,id,event_id,state,text) VALUES($1,$2,$3,'open',$4) ON CONFLICT DO NOTHING",[owner,questionId,eventId,`Was the ${description} expected?`]);
+   }
+   if(existing&&existing.evidence.paymentRevision!==revision){
+    await tx.query('UPDATE events SET evidence=$3 WHERE owner_id=$1 AND id=$2',[owner,eventId,evidence]);
+    await tx.query("UPDATE questions SET text=$3 WHERE owner_id=$1 AND id=$2 AND state IN ('open','deferred')",[owner,questionId,`Was the ${description} expected?`]);
+    await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->'alert'->>'eventId'=$2 AND state='queued'",[owner,eventId]);
+    // A revision does not resend a completed alert or replay a call. The daily
+    // report can explain the revised entry from its current canonical facts.
+    changed=true;
+   }
+   const question=(await tx.query('SELECT state FROM questions WHERE owner_id=$1 AND id=$2',[owner,questionId])).rows[0];
+   if(question?.state!=='open')continue;
+   for(const kind of ['event_text',...(candidate.call?['event_call']:[])]){
+    const row=await tx.query('INSERT INTO jobs(owner_id,id,key,kind,payload,question_id,due_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id',[owner,randomUUID(),kind+':'+eventId,kind,{eventId,transactionId:candidate.transactionId},questionId,candidate.dueAt]);
+    jobs+=row.rows.length;
+   }
+  }
+  if(events||jobs||changed){
+   await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
+   await tx.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'queue_payment_alerts',$3,$4)",[randomUUID(),owner,now,{events,jobs}]);
+  }
+  return {events,jobs};
+ });
+}

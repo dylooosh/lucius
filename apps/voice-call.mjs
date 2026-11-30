@@ -1,10 +1,11 @@
+import{activeAlertCall,alertSourceFresh}from'../packages/alert-dispatch.mjs';
 import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/requested-calls.mjs';
 import{ownerRequestedHangup,voiceInputAction}from'../packages/voice-policy.mjs';
 import{refreshCommittedVoiceReply}from'../packages/voice-commit.mjs';
 import{finishVoiceProcess}from'../packages/voice-process.mjs';
 import pg from'pg';import{readFile,mkdir,mkdtemp,rm}from'node:fs/promises';import{randomUUID}from'node:crypto';import{spawn}from'node:child_process';import{createInterface}from'node:readline';
-import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{planReply,commitReply}from'../packages/conversation.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
+import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{planReply,commitReply,buildFinancialContext}from'../packages/conversation.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
 import{voiceOpening}from'../packages/voice-wording.mjs';
 process.umask(0o077);
 const cfg=await runtimeConfig();
@@ -15,6 +16,8 @@ const conversationCheck=process.argv.includes('--conversation-check'),speechTrac
 if((conversationCheck||speechTrace)&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
 let speechTraceDirectory;
 const requestIndex=process.argv.indexOf('--requested-job'),requestedId=requestIndex<0?null:process.argv[requestIndex+1],requestLease=requestIndex<0?null:process.argv[requestIndex+2];
+const alertIndex=process.argv.indexOf('--alert-job'),alertId=alertIndex<0?null:process.argv[alertIndex+1],alertLease=alertIndex<0?null:process.argv[alertIndex+2];
+if(alertId&&(!cfg.liveCalls||!cfg.alertPolicy?.enabled||!alertLease||requestedId))throw Error('automatic_alert_calls_disabled');
 if(!cfg.liveCalls&&!process.argv.includes('--approved-test')&&!(cfg.ownerRequestedCalls&&requestedId&&requestLease))throw Error('live_calls_disabled');
 const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:4}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
 let child,requestMonitor,requestMonitorBusy=false,lastLeaseRenewal=0,sessionId,owner,feedbackQuestion,tempDirectory,closed=false,turn=0,promptCount=0,operationalNoticeShown=false,outcome={connected:false};const pending=new Map(),events=[],readers=[],mediaDiagnostics=[],modelTimings=[];
@@ -49,7 +52,17 @@ async function keepOpenAfterModelError(error){
  listenAgain();
 }
 const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls};
+async function alertCallCheck(){
+ const config=await runtimeConfig(),current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
+ const {facts,transactions}=await buildFinancialContext({db,owner:current});
+ return activeAlertCall(db,{owner:current,jobId:alertId,leaseToken:alertLease,policy:config.alertPolicy,transactions,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
+}
 async function planOpening(current){
+ if(alertId){
+  const check=await alertCallCheck();
+  if(!check.allowed&&!outcome.connected)throw Error('alert_no_longer_eligible');
+  return planReply({db,owner:current,auth:currentAuth,message:check.allowed?'Begin the call about activeAlert. Introduce yourself naturally, explain the specific payment you need the owner to check, and ask whether it was expected. Do not assume they recognize it.':'The payment-review question that prompted this call is no longer actionable. Greet the owner naturally, do not repeat the settled question, and let them choose whether there is anything they want to discuss.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false},alertScope:check.allowed?{eventId:check.job.payload.eventId,transactionId:check.job.payload.transactionId,questionId:check.job.question_id}:null});
+ }
  return planReply({db,owner:current,auth:currentAuth,message:requestedId||conversationCheck?'Begin the conversation the owner requested. Greet them naturally and let them choose the topic.':'Begin a natural check-in with the highest-priority unresolved issue, if there is one.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false,ownerRequested:!!requestedId||conversationCheck}});
 }
 let currentAuth;
@@ -57,6 +70,7 @@ try{
  if(!(await lock.query('SELECT pg_try_advisory_lock(719343) AS locked')).rows[0].locked)throw Error('call_busy');
  owner=(await db.query('SELECT * FROM owners')).rows[0];if(!owner)throw Error('owner_configuration');
  if(requestedId){const request=await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease});if(!cfg.ownerRequestedCalls||!request.allowed||!request.job.payload.dispatchStartedAt)throw Error('invalid_call_request');}
+ if(alertId&&!(await alertCallCheck()).allowed)throw Error('invalid_alert_call');
  if(owner.settings.callsOptOut&&!requestedId&&!process.argv.includes('--approved-test'))throw Error('calls_opted_out');
  const speechHealth=await fetch('http://127.0.0.1:8642/health',{signal:AbortSignal.timeout(1500)});if(!speechHealth.ok)throw Error('recognition_unavailable_before_dial');
  await recoverInterruptedSends(db,{channels:['voice']});
@@ -68,7 +82,7 @@ try{
  let opening=pathCheck?{reply:'Audio path check',intent:null,questions:[]}:audioCheck?{reply:voiceOpening([feedbackQuestion]),intent:null,questions:[feedbackQuestion]}:await planOpening(owner);
  if(opening.intent||opening.reply.length>2000)throw Error('invalid_opening');
  sessionId=randomUUID();await db.query("INSERT INTO call_sessions(owner_id,id,state,question_ids) VALUES($1,$2,'preparing',$3)",[owner.id,sessionId,JSON.stringify(opening.questions.map(q=>q.id))]);
- if(requestedId)await db.query("UPDATE jobs SET payload=jsonb_set(payload,'{callSessionId}',$3::jsonb) WHERE owner_id=$1 AND id=$2",[owner.id,requestedId,JSON.stringify(sessionId)]);
+ if(requestedId||alertId)await db.query("UPDATE jobs SET payload=jsonb_set(payload,'{callSessionId}',$3::jsonb) WHERE owner_id=$1 AND id=$2",[owner.id,requestedId||alertId,JSON.stringify(sessionId)]);
  await mkdir('/var/lib/lucius/voice-tmp',{recursive:true,mode:0o700});tempDirectory=await mkdtemp('/var/lib/lucius/voice-tmp/session-');
  if(speechTrace){await mkdir('/var/lib/lucius/voice-diagnostics',{recursive:true,mode:0o700});speechTraceDirectory=await mkdtemp('/var/lib/lucius/voice-diagnostics/session-');}
  child=spawn('/var/lib/lucius/voice-build/venv/bin/python',['/opt/lucius/voice/bridge.py'],{stdio:['pipe','pipe','ignore'],detached:true,env:{...process.env,TMPDIR:tempDirectory}});
@@ -90,6 +104,19 @@ try{
  });
  child.on('error',()=>emit({event:'ended',reason:'voice_unavailable'}));
  child.on('exit',()=>{closed=true;for(const p of pending.values())p.reject(Error('call_ended'));pending.clear();emit({event:'ended',reason:'disconnected'});});
+ if(alertId){
+  requestMonitor=setInterval(async()=>{
+   if(requestMonitorBusy||closed)return;requestMonitorBusy=true;
+   try{
+    const current=(await db.query('SELECT settings FROM owners WHERE id=$1',[owner.id])).rows[0];
+    if(current.settings.callsOptOut||(!outcome.connected&&!(await alertCallCheck()).allowed)){try{process.kill(-child.pid,'SIGTERM');}catch{}}
+    else if(Date.now()-lastLeaseRenewal>=15000){
+     await db.query("UPDATE jobs SET lease_until=$4 WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND kind='event_call' AND state='running'",[owner.id,alertId,alertLease,new Date(Date.now()+90000).toISOString()]);lastLeaseRenewal=Date.now();
+    }
+   }catch{if(!outcome.connected){try{process.kill(-child.pid,'SIGTERM');}catch{}}}finally{requestMonitorBusy=false;}
+  },1000);
+  if(!(await alertCallCheck()).allowed)throw Error('alert_cancelled_before_dial');
+ }
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
  child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,piperVoice:cfg.piperVoice,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
  for(;;){

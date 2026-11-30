@@ -121,8 +121,14 @@ export class Ledger {
         await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,intent.ruleId,expectedVersion+1,{...definition,revoked:true,sourceMessage:messageId}]);
       } else if(intent.type==='stop_calls'){
         await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{callsOptOut}','true'::jsonb) WHERE id=$1",[owner]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind IN ('call','requested_call') AND state IN ('queued','running')",[owner]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind IN ('call','requested_call','event_call') AND state IN ('queued','running')",[owner]);
       }
+      // A newly confirmed exclusion withdraws the associated payment review
+      // immediately, before the next background bank reconciliation runs.
+      await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer']]);
+      await tx.query("UPDATE questions q SET state='suppressed' FROM events e WHERE q.owner_id=$1 AND e.owner_id=q.owner_id AND e.id=q.event_id AND e.status='resolved' AND e.evidence->>'kind'='payment_review' AND q.state IN ('open','deferred')",[owner]);
+      await tx.query("UPDATE jobs j SET state='cancelled' FROM questions q WHERE j.owner_id=$1 AND q.owner_id=j.owner_id AND q.id=j.question_id AND q.state<>'open' AND j.kind IN ('event_text','event_call') AND j.state IN ('queued','running')",[owner]);
+      await tx.query("UPDATE outbox o SET state='cancelled' FROM questions q WHERE o.owner_id=$1 AND q.owner_id=o.owner_id AND q.id=o.payload->'alert'->>'questionId' AND q.state<>'open' AND o.state='queued'",[owner]);
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
       const outcome = {saved:true, version:expectedVersion+1, type:intent.type, requiresConfirmation:intent.type==='propose_budget'};

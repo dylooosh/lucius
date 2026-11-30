@@ -1,0 +1,108 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {PGlite} from '@electric-sql/pglite';import {readFile} from 'node:fs/promises';
+import {queuePaymentAlerts} from '../packages/alert-queue.mjs';import {checkAlertTextDelivery,claimAlertCall,activeAlertCall,persistAlertText} from '../packages/alert-dispatch.mjs';
+import {Ledger} from '../packages/ledger.mjs';import {deliverOne} from '../packages/delivery.mjs';import {planReply} from '../packages/conversation.mjs';
+const now='2026-11-20T20:00:00.000Z';
+const policy={enabled:true,textThresholdCents:12000,callThresholdCents:26000,thresholdComparison:'strictly_greater_than',quietHours:{timeZone:'America/Los_Angeles',startMinute:1320,endMinute:360},quietHoursBypass:false,excludedKinds:['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer'],activatedAt:'2026-11-01T00:00Z',callCap:1,callCooldownMs:3600000};
+const payment=id=>({id,kind:'spending',amountCents:30000,date:'2026-11-20',firstSeen:now,pending:false,knownAtBaseline:false,merchant:'Synthetic merchant',accountId:'account',currency:'USD',raw:{personal_finance_category:{primary:'GROCERIES',detailed:'GROCERIES',confidence_level:'HIGH'}}});
+async function fixture(ids=['payment']){
+ const db=new PGlite();for(const file of ['001_core.sql','002_liabilities.sql'])await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+ await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{accountCoverageConfirmed:true,spendingBudgetCents:100000,spendingBudgetEffectiveDate:'2026-11-01'}]);
+ await db.exec("INSERT INTO plaid_items(owner_id,id,initialized,ingested_at,provider_updated_at) VALUES('owner','item',true,now(),now());INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES('owner','account','item','Synthetic checking','{}')");
+ const transactions=ids.map(payment);for(const transaction of transactions)await db.query("INSERT INTO transactions(owner_id,item_id,id,data) VALUES('owner','item',$1,$2)",[transaction.id,transaction]);
+ await queuePaymentAlerts({db,owner:'owner',transactions,policy,sourceFresh:true,now});
+ const owner=(await db.query('SELECT * FROM owners')).rows[0],ledger=new Ledger(db);
+ return {db,owner,ledger,transactions,policy,sourceFresh:true,now,liveCalls:true};
+}
+test('Call reservations serialize the daily cap and an uncertain attempt can never auto-redial',async()=>{
+ const f=await fixture(['one','two']);try{
+  const jobs=[];for(let n=0;n<2;n++)jobs.push(await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_call']}));
+  const results=await Promise.all(jobs.map(job=>claimAlertCall(f.db,{...f,job})));
+  assert.equal(results.filter(r=>r.allowed).length,1);assert.equal((await f.db.query("SELECT count(*) FROM audit_log WHERE action='alert_call_reserved'")).rows[0].count,1);
+  const job=jobs[results.findIndex(r=>r.allowed)];
+  assert.equal((await claimAlertCall(f.db,{...f,job})).reason,'previous_dispatch_uncertain');
+  assert.equal((await activeAlertCall(f.db,{...f,jobId:job.id,leaseToken:job.lease_token})).allowed,true);
+  assert.equal((await activeAlertCall(f.db,{...f,jobId:job.id,leaseToken:'wrong'})).allowed,false);
+  assert.equal((await activeAlertCall(f.db,{...f,jobId:job.id,leaseToken:job.lease_token,now:'2026-11-20T20:30Z',policy:{...policy,quietHours:{...policy.quietHours,startMinute:720,endMinute:780}}})).allowed,false);
+ }finally{await f.db.close();}
+});
+test('Acknowledgement between alert bubbles stops the next bubble and cancels its associated call',async()=>{
+ const f=await fixture();try{
+  const job=await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_text']});
+  await persistAlertText(f.db,{...f,job,plan:{bubbles:['Synthetic introduction','Synthetic question'],intent:null}});
+  let sends=0;
+  const result=await deliverOne(f.db,{send:async()=>{
+   sends++;
+   await f.ledger.applyIntent({owner:'owner',messageId:'answer',providerKey:'answer',channel:'text',content:'Expected',expectedVersion:Number(f.owner.version),intent:{type:'answer_question',questionId:job.question_id,answer:'Expected'}});
+   return {id:'accepted-first-bubble'};
+  }},{enabled:true,keyPatterns:['alert:text:%'],beforeSend:row=>checkAlertTextDelivery(f.db,{...f,row})});
+  assert.equal(sends,1);assert.equal(result.held,'resolved_or_deferred');
+  const outbox=(await f.db.query("SELECT * FROM outbox WHERE key LIKE 'alert:text:%'")).rows[0];
+  assert.equal(outbox.state,'cancelled');assert.equal(outbox.payload.bubbleDelivery.parts[0].providerId,'accepted-first-bubble');
+  assert.equal((await f.db.query("SELECT state FROM jobs WHERE kind='event_call'")).rows[0].state,'cancelled');
+  assert.deepEqual(await deliverOne(f.db,{send:async()=>{throw Error('must_not_resend');}},{enabled:true,keyPatterns:['alert:text:%']}),{empty:true});
+ }finally{await f.db.close();}
+});
+test('Revisions and exclusions withdraw unsent drafts only with current source coverage',async()=>{
+ const f=await fixture();try{
+  const job=await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_text']});
+  await persistAlertText(f.db,{...f,job,plan:{bubbles:['Synthetic alert'],intent:null}});
+  const row=(await f.db.query('SELECT * FROM outbox')).rows[0];
+  assert.equal((await checkAlertTextDelivery(f.db,{...f,row,transactions:[{...f.transactions[0],amountCents:31000}]})).reason,'revised_payment');
+  assert.equal((await checkAlertTextDelivery(f.db,{...f,row,sourceFresh:false})).cancel,false);
+  const args={...f,owner:'owner',transactions:[{...f.transactions[0],kind:'rent'}]};
+  await queuePaymentAlerts({...args,sourceFresh:false});assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'open');
+  await queuePaymentAlerts(args);assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'resolved');
+  assert.equal((await f.db.query('SELECT state FROM questions')).rows[0].state,'suppressed');assert.equal((await f.db.query('SELECT state FROM outbox')).rows[0].state,'cancelled');
+ }finally{await f.db.close();}
+});
+test('A confirmed excluded purpose cancels a payment alert immediately, without another bank sync',async()=>{
+ const f=await fixture();try{
+  await f.ledger.applyIntent({owner:'owner',messageId:'rent',providerKey:'rent',channel:'text',content:'That is rent',expectedVersion:Number(f.owner.version),intent:{type:'annotate_transaction',transactionId:'payment',purpose:'rent'}});
+  assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'resolved');
+  assert.equal((await f.db.query("SELECT count(*) FROM jobs WHERE state='cancelled'")).rows[0].count,2);
+ }finally{await f.db.close();}
+});
+test('An inbound answer awaiting processing prevents dialing, and an exact routine rule suppresses size-based alerts',async()=>{
+ const f=await fixture();try{
+  const job=await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_call']});
+  await f.ledger.enqueue('owner','inbound','inbound_text',{},now);
+  assert.equal((await claimAlertCall(f.db,{...f,job})).reason,'pending_owner_message');
+  await f.db.exec("UPDATE jobs SET state='done' WHERE kind='inbound_text'");
+  await f.db.query("INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES('owner','routine',1,$1,'2026-11-01')",[{action:'suppress_routine_questions',merchant:'Synthetic merchant'}]);
+  assert.equal((await claimAlertCall(f.db,{...f,job})).allowed,false);
+  await queuePaymentAlerts({...f,owner:'owner'});assert.equal((await f.db.query('SELECT status FROM events')).rows[0].status,'resolved');
+ }finally{await f.db.close();}
+});
+test('GPT writes a natural alert question while the backend binds it to the exact current payment',async()=>{
+ const f=await fixture();try{
+  const scope={eventId:'payment-review:payment',questionId:'alert:payment',transactionId:'payment'};
+  let packet,schema;
+  const answer=patch=>async(_auth,request)=>{packet=JSON.parse(request.input[1].content);schema=request.text.format.schema;return {output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['Please check a payment dated {{alert.date}}: {{alert.amount}} at {{alert.merchant}}. Does that look right?'],intent_json:null,question_id:scope.questionId,...patch})}]}]};};
+  const plan=await planReply({...f,message:'Write the scoped alert',alertScope:scope,conversationPhase:'event_text',infer:answer()});
+  assert.ok(plan.reply.includes('$300.00'));assert.equal(packet.data.activeAlert.transactionId,'payment');assert.deepEqual(schema.properties.question_id.enum,[scope.questionId]);
+  await assert.rejects(planReply({...f,message:'Write the scoped alert',alertScope:scope,infer:answer({question_id:'unowned'})}),/invalid_alert_question_binding/);
+  await assert.rejects(planReply({...f,message:'Write the scoped alert',alertScope:{...scope,transactionId:'unowned'},infer:answer()}),/inactive_alert_scope/);
+  assert.equal(packet.data.activeAlert.amountCents,30000);
+ }finally{await f.db.close();}
+});
+test('A failed pre-send recheck queues the unsent bubble safely without pretending a network attempt happened',async()=>{
+ const f=await fixture();try{
+  const job=await f.ledger.lease(now,'2026-11-20T21:00Z',{kinds:['event_text']});
+  await persistAlertText(f.db,{...f,job,plan:{bubbles:['One','Two'],intent:null}});
+  let sends=0;
+  const result=await deliverOne(f.db,{send:async()=>{sends++;return{id:'should-not-send'};}},{enabled:true,keyPatterns:['alert:text:%'],beforeSend:async()=>{throw Error('source_unavailable');}});
+  assert.equal(result.held,'delivery_guard_unavailable');assert.equal(sends,0);
+  const row=(await f.db.query('SELECT * FROM outbox')).rows[0];assert.equal(row.state,'queued');assert.ok(row.payload.bubbleDelivery.parts.every(p=>p.state==='queued'));
+ }finally{await f.db.close();}
+});
+test('Text can challenge a rationale conversationally while persisted question bindings and private feedback settings remain explicit',async()=>{
+ const f=await fixture();try{
+  const settings={smallPurchaseBelowCents:4000,openCritiqueAboveCents:12000};
+  await f.db.query("UPDATE owners SET settings=jsonb_set(settings,'{spendingFeedbackPolicy}',$1::jsonb)",[JSON.stringify(settings)]);
+  const owner=(await f.db.query('SELECT * FROM owners')).rows[0];let packet;
+  const infer=async(_auth,request)=>{packet=JSON.parse(request.input[1].content);return {output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['What did the second one solve?'],intent_json:null,question_ids:[]})}]}]};};
+  const plan=await planReply({...f,owner,message:'Challenge my reasoning',infer});
+  assert.equal(plan.reply,'What did the second one solve?');assert.deepEqual(plan.questionIds,[]);assert.deepEqual(packet.data.spendingFeedbackPolicy,settings);
+  await assert.rejects(planReply({...f,owner,message:'Challenge my reasoning',infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['A question?'],intent_json:null,question_ids:['unowned']})}]}]})}),/unknown_question_binding/);
+ }finally{await f.db.close();}
+});

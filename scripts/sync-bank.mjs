@@ -1,4 +1,5 @@
 import{scheduleCorrections}from'../packages/reports.mjs';
+import{queuePaymentAlerts}from'../packages/alert-queue.mjs';
 import{buildFinancialContext}from'../packages/conversation.mjs';
 import {runtimeConfig} from '../packages/runtime-config.mjs';
 import {readFile} from 'node:fs/promises';import pg from 'pg';
@@ -15,6 +16,13 @@ try{
  await lock.query('SELECT pg_advisory_lock(719344)');
  await db.query('INSERT INTO owners(id) VALUES($1) ON CONFLICT DO NOTHING',[saved.ownerId]);
  const result=await syncBankItems({db,ledger,plaid,owner:saved.ownerId,items:saved.items});
+ if(result.complete&&config.alertPolicy?.enabled===true){
+  const owner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];
+  const {facts,transactions}=await buildFinancialContext({db,owner});
+  const sourceFresh=facts.coverage.length>0&&facts.coverage.every(source=>source.initialized&&!source.error&&!source.stale);
+  const queued=await queuePaymentAlerts({db,owner:owner.id,transactions,policy:config.alertPolicy,sourceFresh});
+  console.log(JSON.stringify({paymentAlertsQueued:queued}));
+ }
  if(result.complete&&config.scheduledReports){try{
   const owner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];
   await scheduleCorrections({db,ledger,owner:owner.id,enabled:true,thresholdCents:config.reportCorrectionThresholdCents,factsForDate:async date=>(await buildFinancialContext({db,owner,reportDate:date})).facts});

@@ -1,13 +1,18 @@
+import {handleAlertCall} from '../packages/alert-worker.mjs';
 import {runtimeConfig} from '../packages/runtime-config.mjs';import {Ledger,PgDatabase} from '../packages/ledger.mjs';import {claimRequestedCall} from '../packages/requested-calls.mjs';
 import pg from 'pg';import {execFile} from 'node:child_process';import {promisify} from 'node:util';import {randomUUID} from 'node:crypto';
-const cfg=await runtimeConfig();if(!cfg.ownerRequestedCalls)process.exit(0);
+const cfg=await runtimeConfig();if(!cfg.ownerRequestedCalls&&!(cfg.liveCalls&&cfg.alertPolicy?.enabled))process.exit(0);
 const run=promisify(execFile),pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:3}),db=new PgDatabase(pool),ledger=new Ledger(db),lock=await pool.connect();
 try{
  if(!(await lock.query('SELECT pg_try_advisory_lock(719345) AS locked')).rows[0].locked)process.exitCode=0;
  else{
  const owners=(await db.query('SELECT id FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');const owner=owners[0].id;
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+800000).toISOString(),{kinds:['requested_call']});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+800000).toISOString(),{kinds:[...(cfg.ownerRequestedCalls?['requested_call']:[]),...(cfg.liveCalls&&cfg.alertPolicy?.enabled?['event_call']:[])]});
  if(job){
+ if(job.kind==='event_call'){
+  const currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner])).rows[0];
+  console.log(JSON.stringify(await handleAlertCall({db,ledger,owner:currentOwner,job,config:cfg,run})));
+ }else{
   const claim=await claimRequestedCall(db,{owner,job});
   let held=claim.allowed?null:claim.reason,connected=false;
   if(claim.allowed){try{
@@ -22,6 +27,7 @@ try{
   }else await ledger.finish(job);
   await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'requested_call_outcome',$3,$4)",[randomUUID(),owner,job.id,{connected,held}]);
   console.log(JSON.stringify({requestedCallFinished:true,connected,held}));
+ }
  }
  }
 }catch{console.log(JSON.stringify({requestedCallHeld:true}));process.exitCode=1;}

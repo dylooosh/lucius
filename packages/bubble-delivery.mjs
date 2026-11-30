@@ -16,12 +16,19 @@ async function checkpoint(db,row,progress,{state='sending',providerId=null,messa
   if(message)await tx.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,'text','outbound',$4) ON CONFLICT(owner_id,provider_key) DO NOTHING",[row.owner_id,randomUUID(),`outbound:${row.key}:bubble:${message.index}`,row.payload.bubbles[message.index]]);
  });
 }
-export async function deliverBubbleSequence(db,transport,row){
+export async function deliverBubbleSequence(db,transport,row,{beforeSend=null}={}){
  const progress=bubbleProgress(row.payload);
  if(progress.parts.some(p=>['sending','uncertain'].includes(p.state)))throw Error('uncertain_bubble_delivery');
  try{
  for(let index=0;index<progress.parts.length;index++){
   const part=progress.parts[index];if(part.state==='sent')continue;
+  if(beforeSend){
+   const guard=await beforeSend(row).catch(()=>({allowed:false,reason:'delivery_guard_unavailable'}));
+   if(!guard.allowed){
+    await checkpoint(db,row,progress,{state:guard.cancel?'cancelled':'queued'});
+    return {held:guard.reason||'delivery_guard'};
+   }
+  }
   part.state='sending';await checkpoint(db,row,progress);
   const result=await transport.send({key:`${row.key}:bubble:${index}`,channel:'text',payload:{...row.payload,bubbleDelivery:undefined,bubbles:[row.payload.bubbles[index]]}});
   if(!result?.id)throw Error('missing_delivery_identity');
