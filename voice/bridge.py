@@ -42,6 +42,7 @@ from lucius_diagnostics import call_metrics
 from lucius_tts import prewarm,synthesis_metrics
 from lucius_capture import capture_metrics
 from lucius_stt import recognition_metrics,reset_recognition_metrics
+from lucius_commands import command_lines
 _transcribe=voice_agent._transcribe_stream
 _stt_seconds=0
 def timed_transcribe(path):
@@ -77,7 +78,7 @@ try:
             pass
         emit({'event':'connected',**codec})
         phase='connected'
-        for line in sys.stdin:
+        for line in command_lines(sys.stdin.fileno(),lambda:session.disconnected):
             command = json.loads(line)
             if command['action'] == 'end' or not session.connected:
                 break
@@ -96,7 +97,7 @@ try:
             else:
                 session.speak(command['text'])
                 emit({'event':'spoke','id':command['id'],'ended':session.disconnected,'interrupted':False,'media':call_metrics(getattr(session,'call',None)),'timing':synthesis_metrics()})
-        emit({'event':'ended','reason':'finished'})
+        emit({'event':'ended','reason':'disconnected' if session.disconnected else 'finished'})
 except Exception as error:
     emit({'event':'ended','reason':'voice_unavailable','errorType':type(error).__name__,'phase':phase})
 finally:
