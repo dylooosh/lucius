@@ -35,10 +35,12 @@ export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  }
  return refs;
 }
-export function renderReply(template,refs,{intent=null,allowConversationQuestions=false}={}){
+export function renderReply(template,refs,{intent=null,allowConversationQuestions=false,committedType=null}={}){
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
- if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(template))throw Error('uncommitted_claim');
+ const permitted={answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
+ const claims=permitted.reduce((value,verb)=>value.replace(new RegExp('\\b'+verb+'\\b','gi'),''),template);
+ if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(claims))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
  if(questions.length>1||(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?')))throw Error('untracked_question');

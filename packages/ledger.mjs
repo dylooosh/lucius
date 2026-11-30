@@ -1,3 +1,4 @@
+import{saveReminder}from'./reminders.mjs';
 import { randomUUID } from 'node:crypto';
 import { reconcile } from './finance.mjs';
 import { validateIntent } from './planning.mjs';
@@ -56,7 +57,7 @@ export class Ledger {
   }
   async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent, stored=false, ackPayload }) {
     return this.db.transaction(async tx=>{
-      const ownerRow = (await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
+      const ownerRow = (await tx.query('SELECT * FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
       if (!ownerRow) throw new Error('unknown_owner');
       if(stored){
         const existing=(await tx.query("SELECT id FROM messages WHERE owner_id=$1 AND id=$2 AND provider_key=$3 AND direction='inbound'",[owner,messageId,providerKey])).rows;
@@ -71,8 +72,17 @@ export class Ledger {
       const eventIds = (await tx.query("SELECT id FROM events WHERE owner_id=$1 AND status='open'",[owner])).rows.map(r=>r.id);
       const merchants=(await tx.query("SELECT DISTINCT data->>'merchant' AS merchant FROM transactions WHERE owner_id=$1",[owner])).rows.map(r=>r.merchant);
       const ruleIds=(await tx.query('SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner])).rows.map(r=>r.id);
-      validateIntent(intent,{version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds});
-      if (intent.type === 'answer_question') {
+      const reminderIds=(await tx.query("SELECT j.id FROM jobs j WHERE j.owner_id=$1 AND j.kind='reminder' AND (j.state IN ('queued','running') OR (j.state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.owner_id=j.owner_id AND o.payload->>'reminderId'=j.id AND o.state='queued')))",[owner])).rows.map(r=>r.id);
+      validateIntent(intent,{reminderIds,version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds});
+      if(['create_reminder','cancel_reminder'].includes(intent.type)&&ownerRow.settings.remindersEnabled!==true)throw Error('reminders_not_enabled');
+      if(intent.type==='create_reminder'){
+        const reminder=await saveReminder(tx,{owner,intent,sourceMessage:messageId,policy:ownerRow.settings.notificationPolicy});
+        ackPayload={bubbles:['Reminder set for '+new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',dateStyle:'medium',timeStyle:'short'}).format(new Date(reminder.dueAt))+' Pacific.']};
+      }else if(intent.type==='cancel_reminder'){
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[owner,intent.reminderId]);
+        await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->>'reminderId'=$2 AND state='queued'",[owner,intent.reminderId]);
+        ackPayload={bubbles:['Reminder cancelled.']};
+      }else if (intent.type === 'answer_question') {
         if(intent.refundPolicy)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{refundPolicy}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.refundPolicy)]);
         if(intent.coverageComplete!==undefined)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{accountCoverageConfirmed}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.coverageComplete)]);
         if(intent.purpose){

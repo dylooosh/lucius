@@ -1,3 +1,4 @@
+import{validateReminder}from'./reminders.mjs';
 import { localDate,monthWindow } from './finance.mjs';
 export function reportKey(kind, instant) {
   const date = localDate(instant);
@@ -22,6 +23,8 @@ export function validateIntent(intent, context) {
     save_routine_rule: ['type','merchant','effectiveDate'],
     revoke_rule: ['type','ruleId'],
     stop_calls: ['type'],
+    create_reminder:['type','text','dueAt','timeConfirmed'],
+    cancel_reminder:['type','reminderId'],
   }[intent.type];
   if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
@@ -38,5 +41,7 @@ export function validateIntent(intent, context) {
   if (intent.type === 'propose_budget' && (!Number.isSafeInteger(intent.budgetCents) || intent.budgetCents<0 || !/^\d{4}-\d{2}-01$/.test(intent.effectiveDate || ''))) throw new Error('invalid_budget');
   if (intent.type === 'defer_questions' && (!Array.isArray(intent.questionIds) || !intent.questionIds.length || intent.questionIds.some(id=>!context.questionIds.includes(id)) || !Number.isFinite(Date.parse(intent.until)))) throw new Error('invalid_deferral');
   if(intent.type==='propose_budget')monthWindow(intent.effectiveDate);
+  if(intent.type==='create_reminder')validateReminder(intent);
+  if(intent.type==='cancel_reminder'&&!context.reminderIds?.includes(intent.reminderId))throw Error('invalid_reminder_id');
   return intent;
 }

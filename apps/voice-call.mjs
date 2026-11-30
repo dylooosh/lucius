@@ -1,3 +1,4 @@
+import{voiceErrorCode,voiceDisconnected}from'../packages/voice-errors.mjs';
 import{activeAlertCall,alertSourceFresh}from'../packages/alert-dispatch.mjs';
 import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/requested-calls.mjs';
@@ -44,14 +45,14 @@ function listenAgain(){
  child.stdin.write(JSON.stringify({action:'listen'})+'\n');
 }
 async function keepOpenAfterModelError(error){
- console.log(JSON.stringify({voiceTurnHeld:true,error:error.code||'response_unavailable',httpStatus:error.status||null,providerCode:error.providerCode||null}));
+ console.log(JSON.stringify({voiceTurnHeld:true,error:voiceErrorCode(error),httpStatus:error.status||null,providerCode:error.providerCode||null}));
  if(!operationalNoticeShown){
   operationalNoticeShown=true;
   await saySpeech("I'm having trouble generating a response right now. The call is still open.");
  }
  listenAgain();
 }
-const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls};
+const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls,remindersEnabled:cfg.remindersEnabled===true};
 async function alertCallCheck(){
  const config=await runtimeConfig(),current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
  const {facts,transactions}=await buildFinancialContext({db,owner:current});
@@ -180,12 +181,12 @@ try{
    if((await deliver(keyToSend,!endCall)).uncertain)throw Error('speech_delivery_uncertain');
    if(endCall)break;
   }catch(error){
-   if(endCall)break;
+   if(endCall||voiceDisconnected({closed,error}))break;
    await keepOpenAfterModelError(error);
   }
 
  }
-}catch(error){console.log(JSON.stringify({voiceHeld:true,error:error.code||'conversation_unavailable'}));process.exitCode=1;}
+}catch(error){if(!voiceDisconnected({closed,error})){console.log(JSON.stringify({voiceHeld:true,error:voiceErrorCode(error)}));process.exitCode=1;}}
 finally{
  if(child&&!closed){if(outcome.connected)await new Promise(resolve=>setTimeout(resolve,800));await finishVoiceProcess(child);}
  clearInterval(requestMonitor);

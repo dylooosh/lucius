@@ -1,3 +1,5 @@
+import{alertQuietTime}from'../packages/alert-policy.mjs';
+import{queueReminderDelivery}from'../packages/reminders.mjs';
 import{isWorkPause,pauseCallsForWork}from'../packages/work-pause.mjs';
 import{handleAlertText}from'../packages/alert-worker.mjs';
 import{checkAlertTextDelivery,alertSourceFresh}from'../packages/alert-dispatch.mjs';
@@ -18,10 +20,11 @@ try{
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...(config.alertPolicy?.enabled?['event_text']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...(config.remindersEnabled===true?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  if(job){
- if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text'].includes(job.kind))throw Error('unsupported_job');
+ if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
+ if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy});message=null;}
  if(job.kind==='event_text'){await handleAlertText({db,ledger,owner,job,auth,config});message=null;}
  if(job.kind==='delivery_probe'){
   await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});
@@ -53,7 +56,7 @@ try{
   if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
  }
  if(message){
- const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls}});
+ const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});
  if(job.kind==='inbound_text'){
  await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
  }
@@ -70,7 +73,13 @@ try{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
- const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...(config.remindersEnabled===true?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  if(row.payload.reminderId){
+   const reminder=(await db.query("SELECT state FROM jobs WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[row.owner_id,row.payload.reminderId])).rows[0];
+   if(!reminder||reminder.state==='cancelled')return {allowed:false,cancel:true,reason:'cancelled_reminder'};
+   const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
+   return {allowed:!quiet.quiet,reason:quiet.quiet?'quiet_hours':null};
+  }
   if(!row.payload.alert)return {allowed:true};
   const currentConfig=await runtimeConfig(),currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[row.owner_id])).rows[0];
   const {facts,transactions}=await buildFinancialContext({db,owner:currentOwner});
