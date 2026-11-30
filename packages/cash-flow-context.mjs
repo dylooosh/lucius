@@ -39,10 +39,11 @@ export function cashFlowContext({accounts,balances,income,obligations,coverage,n
 }
 export function cashFlowRefs(context){
  const refs={};
- for(const account of context.accounts.filter(a=>a.certain)){
+ for(const account of context.accounts.filter(a=>a.certain||a.estimated&&a.usable)){
   refs['forecast.'+account.accountId+'.lowest']=money(account.lowestCents);
   refs['forecast.'+account.accountId+'.shortfallMagnitude']=money(Math.max(0,-account.lowestCents));
   refs['forecast.'+account.accountId+'.ending']=money(account.availableCents);
+  if(account.estimated){refs['forecast.'+account.accountId+'.pessimisticLowest']=money(account.pessimisticLowestCents);refs['forecast.'+account.accountId+'.optimisticLowest']=money(account.optimisticLowestCents);}
  }
  return refs;
 }

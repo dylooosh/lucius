@@ -25,3 +25,17 @@ test('The durable coordinator activates exactly once after a verified receipt an
   assert.equal((await db.query("SELECT count(*) FROM audit_log WHERE action='automatic_financial_launch'")).rows[0].count,1);
  }finally{await db.close();}
 });
+test('An explicitly deferred inactivity test permits launch only from a genuine owned device delivery receipt',async()=>{
+ const db=new PGlite();try{
+  for(const file of ['001_core.sql','003_delivery_status.sql'])await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{accountCoverageConfirmed:true}]);
+  const owner=(await db.query('SELECT * FROM owners')).rows[0],early={...config,launchCoordinator:{...config.launchCoordinator,deliveryAcceptance:'verified_device_delivery',inactivityTestDeferred:true,deliveryEvidenceKey:'alert:text:synthetic-acceptance'}};
+  await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state,provider_id) VALUES('owner','device','alert:text:synthetic-acceptance','text','{}','sent','device-receipt')");
+  assert.equal((await coordinateLaunch(db,{...args,config:early,owner})).ready,false);
+  await db.query("INSERT INTO message_delivery(owner_id,provider_id,stage,delivered_at) VALUES('owner','device-receipt','delivered','2026-11-30T18:00Z')");
+  assert.equal((await coordinateLaunch(db,{...args,config:{...early,launchCoordinator:{...early.launchCoordinator,inactivityTestDeferred:false}},owner})).ready,false);
+  assert.equal((await coordinateLaunch(db,{...args,config:early,owner})).activated,true);
+  const activation=(await db.query('SELECT settings FROM owners')).rows[0].settings.automaticLaunch;
+  assert.equal(activation.inactivityDeliveryVerified,false);assert.equal(activation.deliveryEvidenceKey,'alert:text:synthetic-acceptance');
+ }finally{await db.close();}
+});

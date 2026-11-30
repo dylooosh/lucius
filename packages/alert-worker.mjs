@@ -11,7 +11,7 @@ export async function handleAlertText({db,ledger,owner,job,auth,config}){
   else await ledger.finish(job);
   return {held:check.reason};
  }
- const plan=await planReply({db,owner,auth,message:job.payload.cashFlowAccountId?'Write a conditional cash-flow warning about activeAlert. Explain the projected shortfall from confirmed scheduled movements, the date and account, and ask whether the schedule needs an update. This is not a purchase or a claim of actual overdraft.':'Write a payment-review alert about activeAlert. Ask the owner to check whether this payment was expected, using the current bank observation without presuming they recognize it.',conversationPhase:'event_text',alertScope:{eventId:job.payload.eventId,transactionId:job.payload.transactionId,cashFlowAccountId:job.payload.cashFlowAccountId,questionId:job.question_id}});
+ const plan=await planReply({db,owner,auth,message:job.payload.cashFlowAccountId?'Write a conditional cash-flow warning about activeAlert. Explain the projected shortfall from the supplied projection and its stated basis, the date and account, and ask whether the schedule needs an update. This is not a purchase or a claim of actual overdraft.':'Write a payment-review alert about activeAlert. Ask the owner to check whether this payment was expected, using the current bank observation without presuming they recognize it.',conversationPhase:'event_text',alertScope:{eventId:job.payload.eventId,transactionId:job.payload.transactionId,cashFlowAccountId:job.payload.cashFlowAccountId,questionId:job.question_id}});
  const saved=await persistAlertText(db,{...args,plan});
  if(saved.held)await rescheduleAlert(db,job,{reason:saved.held,retryAt:saved.retryAt});
  return saved;
