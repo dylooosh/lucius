@@ -1,7 +1,7 @@
 import {applyAutomaticLaunch} from './launch-coordinator.mjs';
-import {readFile} from 'node:fs/promises';
+import {readFile,lstat} from 'node:fs/promises';
 import {validateAlertPolicy} from './alert-policy.mjs';
-export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/lucius/owner.json'){
+export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/lucius/owner.json',{callHoldPath='/etc/lucius/calls-disabled'}={}){
  let config=JSON.parse(await readFile(path,'utf8'));
  if(config.launchCoordinator?.ownerApproved===true){
   const {default:pg}=await import('pg');const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:1});
@@ -21,5 +21,8 @@ export async function runtimeConfig(path=process.env.LUCIUS_CONFIG_PATH||'/etc/l
   if(config.alertPolicy.enabled&&!Number.isFinite(Date.parse(config.alertPolicy.activatedAt)))throw Error('alert_activation_required');
   if(config.liveCalls&&config.alertPolicy.enabled&&(!Number.isSafeInteger(config.alertPolicy.callCap)||config.alertPolicy.callCap<1||!Number.isSafeInteger(config.alertPolicy.callCooldownMs)||config.alertPolicy.callCooldownMs<0))throw Error('alert_call_limits_required');
  }
- return config;
+ // An operator hold applies after launch grants, so a restart cannot restore
+ // calling while a maintenance/security restriction is still in place.
+ let held=false;try{await lstat(callHoldPath);held=true;}catch(error){held=error.code!=='ENOENT';}
+ return held?{...config,liveCalls:false,ownerRequestedCalls:false,callsTemporarilyPaused:true}:config;
 }

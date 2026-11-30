@@ -1,0 +1,8 @@
+[Unit]
+Description=Lucius application resource boundary
+[Slice]
+MemoryAccounting=true
+CPUAccounting=true
+MemoryHigh=4G
+MemoryMax=4500M
+TasksMax=512

@@ -2,6 +2,7 @@
 Description=Encrypt Lucius owner recovery export
 After=postgresql.service
 [Service]
+LimitCORE=0
 Type=oneshot
 ExecStart=/opt/lucius/scripts/backup.sh
 UMask=0077

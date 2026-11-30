@@ -1,0 +1,523 @@
+diff --git a/pjmedia/src/pjmedia/sdp_neg.c b/pjmedia/src/pjmedia/sdp_neg.c
+index 66682cc3..0dd99679 100644
+--- a/pjmedia/src/pjmedia/sdp_neg.c
++++ b/pjmedia/src/pjmedia/sdp_neg.c
+@@ -1242,6 +1242,19 @@ static void apply_answer_symmetric_pt(pj_pool_t *pool,
+ }
+ 
+ 
++/* Check whether a local format has already been put in the answer. */
++static pj_bool_t pt_answer_has(const pj_str_t *pt_answer, unsigned count,
++                               const pj_str_t *fmt)
++{
++    unsigned i;
++
++    for (i = 0; i < count; ++i) {
++        if (!pj_strcmp(&pt_answer[i], fmt))
++            return PJ_TRUE;
++    }
++    return PJ_FALSE;
++}
++
+ /* Try to match offer with answer. */
+ static pj_status_t match_offer(pj_pool_t *pool,
+                                pj_bool_t prefer_remote_codec_order,
+@@ -1328,6 +1341,17 @@ static pj_status_t match_offer(pj_pool_t *pool,
+                     if (p == pt && pj_isdigit(*slave->desc.fmt[j].ptr)) {
+                         unsigned k;
+ 
++                        /* Skip a repeated offer format, the local format
++                         * is already in the answer.
++                         */
++                        if (pt_answer_has(pt_answer, pt_answer_count,
++                                          prefer_remote_codec_order?
++                                          &slave->desc.fmt[j]:
++                                          &master->desc.fmt[i]))
++                        {
++                            continue;
++                        }
++
+                         found_matching_codec = 1;
+                         pt_offer[pt_answer_count] = slave->desc.fmt[j];
+                         pt_answer[pt_answer_count++] = slave->desc.fmt[j];
+@@ -1395,6 +1419,18 @@ static pj_status_t match_offer(pj_pool_t *pool,
+                                                   *lr.param.ptr=='1'))) 
+                         {
+                             /* Match! */
++
++                            /* Skip a repeated offer format, the local
++                             * format is already in the answer.
++                             */
++                            if (pt_answer_has(pt_answer, pt_answer_count,
++                                              prefer_remote_codec_order?
++                                              &preanswer->desc.fmt[j]:
++                                              &preanswer->desc.fmt[i]))
++                            {
++                                continue;
++                            }
++
+                             if (is_codec) {
+                                 pjmedia_sdp_media *o_med, *a_med;
+                                 unsigned o_fmt_idx, a_fmt_idx;
+@@ -1630,14 +1666,25 @@ static pj_status_t match_offer(pj_pool_t *pool,
+      * to suit the offer.
+      */
+     answer = pjmedia_sdp_media_clone(pool, preanswer);
+-    for (i=0; i<pt_answer_count; ++i) {
++    for (i=0; i<pt_answer_count; ) {
+         unsigned j;
+         for (j=i; j<answer->desc.fmt_count; ++j) {
+             if (!pj_strcmp(&answer->desc.fmt[j], &pt_answer[i]))
+                 break;
+         }
+-        pj_assert(j != answer->desc.fmt_count);
++        if (j == answer->desc.fmt_count) {
++            /* Not in the local format list (e.g. a duplicate), drop it so
++             * the answer never refers to formats beyond the clone.
++             */
++            pj_array_erase(pt_answer, sizeof(pt_answer[0]),
++                           pt_answer_count, i);
++            pj_array_erase(pt_offer, sizeof(pt_offer[0]),
++                           pt_answer_count, i);
++            pt_answer_count--;
++            continue;
++        }
+         str_swap(&answer->desc.fmt[i], &answer->desc.fmt[j]);
++        ++i;
+     }
+     
+     /* Remove unwanted local formats. */
+diff --git a/pjmedia/src/test/sdp_neg_test.c b/pjmedia/src/test/sdp_neg_test.c
+index 3cf8d529..7d173591 100644
+--- a/pjmedia/src/test/sdp_neg_test.c
++++ b/pjmedia/src/test/sdp_neg_test.c
+@@ -1652,6 +1652,234 @@ static int perform_test(pj_pool_t *pool, int test_index)
+     return 0;
+ }
+ 
++/* A remote offer repeating a format (here RED, which the local m=text line
++ * carries once) must not inflate the answer's format list beyond the local
++ * one. Check both a repeated payload type and distinct payload types mapped
++ * to the same encoding.
++ */
++static int sdp_neg_dup_fmt_test(pj_pool_t *pool)
++{
++    static const char *offers[] = {
++        "v=0\r\n"
++        "o=- 1 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=text 7002 RTP/AVP 100 100 100\r\n"
++        "a=rtpmap:100 red/1000\r\n",
++
++        "v=0\r\n"
++        "o=- 1 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=text 7002 RTP/AVP 100 101 102 98\r\n"
++        "a=rtpmap:100 red/1000\r\n"
++        "a=rtpmap:101 red/1000\r\n"
++        "a=rtpmap:102 red/1000\r\n"
++        "a=rtpmap:98 t140/1000\r\n",
++
++        "v=0\r\n"
++        "o=- 1 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=text 7002 RTP/AVP 100 100 98 98\r\n"
++        "a=rtpmap:100 red/1000\r\n"
++        "a=fmtp:100 98/98/98\r\n"
++        "a=rtpmap:98 t140/1000\r\n",
++    };
++    static const unsigned expected_fmt_count[] = { 1, 2, 2 };
++    /* With local codec order the first offer (RED only, no text codec)
++     * is correctly rejected for lack of a matching codec.
++     */
++    static const pj_status_t expected_local_order_status[] =
++        { PJMEDIA_SDPNEG_NOANSCODEC, PJ_SUCCESS, PJ_SUCCESS };
++    static const char local_str[] =
++        "v=0\r\n"
++        "o=- 2 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=text 4000 RTP/AVP 100 98\r\n"
++        "a=rtpmap:100 red/1000\r\n"
++        "a=fmtp:100 98/98/98\r\n"
++        "a=rtpmap:98 t140/1000\r\n";
++    unsigned t;
++
++    for (t = 0; t < PJ_ARRAY_SIZE(offers); ++t) {
++        pjmedia_sdp_session *offer, *local;
++        pjmedia_sdp_neg *neg;
++        const pjmedia_sdp_session *active_local;
++        const pjmedia_sdp_media *m;
++        char *b1, *b2;
++        unsigned i;
++        int prefer_remote;
++        pj_status_t status;
++
++        for (prefer_remote = 0; prefer_remote < 2; ++prefer_remote) {
++            b1 = pj_pool_alloc(pool, pj_ansi_strlen(offers[t]) + 1);
++            b2 = pj_pool_alloc(pool, sizeof(local_str));
++            pj_memcpy(b1, offers[t], pj_ansi_strlen(offers[t]) + 1);
++            pj_memcpy(b2, local_str, sizeof(local_str));
++
++            PJ_TEST_SUCCESS(pjmedia_sdp_parse(pool, b1, pj_ansi_strlen(b1),
++                                              &offer), NULL, return -2100);
++            PJ_TEST_SUCCESS(pjmedia_sdp_parse(pool, b2, pj_ansi_strlen(b2),
++                                              &local), NULL, return -2110);
++            PJ_TEST_SUCCESS(pjmedia_sdp_neg_create_w_remote_offer(pool, local,
++                                                                 offer, &neg),
++                            NULL, return -2120);
++            pjmedia_sdp_neg_set_prefer_remote_codec_order(neg, prefer_remote);
++            status = pjmedia_sdp_neg_negotiate(pool, neg, 0);
++            if (!prefer_remote) {
++                PJ_TEST_EQ(status, expected_local_order_status[t], NULL,
++                           return -2130);
++                if (status != PJ_SUCCESS)
++                    continue;
++            } else {
++                PJ_TEST_SUCCESS(status, NULL, return -2135);
++            }
++
++            pjmedia_sdp_neg_get_active_local(neg, &active_local);
++            m = active_local->media[0];
++            PJ_TEST_EQ(m->desc.fmt_count, expected_fmt_count[t], NULL,
++                       return -2140);
++
++            /* Every answer format must be one of the local formats, and
++             * must appear only once.
++             */
++            for (i = 0; i < m->desc.fmt_count; ++i) {
++                unsigned j;
++
++                PJ_TEST_TRUE(pj_strcmp2(&m->desc.fmt[i], "100") == 0 ||
++                             pj_strcmp2(&m->desc.fmt[i], "98") == 0,
++                             NULL, return -2150);
++                for (j = i + 1; j < m->desc.fmt_count; ++j) {
++                    PJ_TEST_TRUE(pj_strcmp(&m->desc.fmt[i],
++                                           &m->desc.fmt[j]) != 0,
++                                 NULL, return -2160);
++                }
++            }
++        }
++    }
++
++    return 0;
++}
++
++/* Match H264 formats by their fmtp (packetization-mode) only. */
++static pj_status_t h264_fmtp_match(pj_pool_t *pool,
++                                   pjmedia_sdp_media *offer,
++                                   unsigned o_fmt_idx,
++                                   pjmedia_sdp_media *answer,
++                                   unsigned a_fmt_idx,
++                                   unsigned option)
++{
++    const pjmedia_sdp_attr *oa, *aa;
++    pjmedia_sdp_fmtp of, af;
++
++    PJ_UNUSED_ARG(pool);
++    PJ_UNUSED_ARG(option);
++
++    oa = pjmedia_sdp_media_find_attr2(offer, "fmtp",
++                                      &offer->desc.fmt[o_fmt_idx]);
++    aa = pjmedia_sdp_media_find_attr2(answer, "fmtp",
++                                      &answer->desc.fmt[a_fmt_idx]);
++    if (!oa || !aa ||
++        pjmedia_sdp_attr_get_fmtp(oa, &of) != PJ_SUCCESS ||
++        pjmedia_sdp_attr_get_fmtp(aa, &af) != PJ_SUCCESS ||
++        pj_strcmp(&of.fmt_param, &af.fmt_param) != 0)
++    {
++        return PJMEDIA_SDP_EFORMATNOTEQUAL;
++    }
++    return PJ_SUCCESS;
++}
++
++/* Two local formats sharing an encoding name and clock rate (here H264
++ * with different packetization-mode) must each be able to answer a distinct
++ * offer format when answering with multiple codecs: a local format already
++ * in the answer must not stop the search for the next offer format.
++ */
++static int sdp_neg_dup_enc_name_run(pj_pool_t *pool)
++{
++    static const char offer_str[] =
++        "v=0\r\n"
++        "o=- 1 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=video 7004 RTP/AVP 96 99\r\n"
++        "a=rtpmap:96 H264/90000\r\n"
++        "a=fmtp:96 packetization-mode=1\r\n"
++        "a=rtpmap:99 H264/90000\r\n"
++        "a=fmtp:99 packetization-mode=0\r\n";
++    static const char local_str[] =
++        "v=0\r\n"
++        "o=- 2 1 IN IP4 127.0.0.1\r\n"
++        "s=-\r\nc=IN IP4 127.0.0.1\r\n"
++        "t=0 0\r\n"
++        "m=video 4002 RTP/AVP 97 98\r\n"
++        "a=rtpmap:97 H264/90000\r\n"
++        "a=fmtp:97 packetization-mode=1\r\n"
++        "a=rtpmap:98 H264/90000\r\n"
++        "a=fmtp:98 packetization-mode=0\r\n";
++    int prefer_remote;
++
++    for (prefer_remote = 0; prefer_remote < 2; ++prefer_remote) {
++        pjmedia_sdp_session *offer, *local;
++        pjmedia_sdp_neg *neg;
++        const pjmedia_sdp_session *active_local;
++        const pjmedia_sdp_media *m;
++        char *b1, *b2;
++
++        b1 = pj_pool_alloc(pool, sizeof(offer_str));
++        b2 = pj_pool_alloc(pool, sizeof(local_str));
++        pj_memcpy(b1, offer_str, sizeof(offer_str));
++        pj_memcpy(b2, local_str, sizeof(local_str));
++
++        PJ_TEST_SUCCESS(pjmedia_sdp_parse(pool, b1, pj_ansi_strlen(b1),
++                                          &offer), NULL, return -2200);
++        PJ_TEST_SUCCESS(pjmedia_sdp_parse(pool, b2, pj_ansi_strlen(b2),
++                                          &local), NULL, return -2210);
++        PJ_TEST_SUCCESS(pjmedia_sdp_neg_create_w_remote_offer(pool, local,
++                                                             offer, &neg),
++                        NULL, return -2220);
++        pjmedia_sdp_neg_set_prefer_remote_codec_order(neg, prefer_remote);
++        pjmedia_sdp_neg_set_answer_multiple_codecs(neg, PJ_TRUE);
++        PJ_TEST_SUCCESS(pjmedia_sdp_neg_negotiate(pool, neg, 0), NULL,
++                        return -2230);
++
++        pjmedia_sdp_neg_get_active_local(neg, &active_local);
++        m = active_local->media[0];
++        /* Both offer formats answered: local 97 for offer 96 and local 98
++         * for offer 99, renumbered when answering with symmetric PT.
++         */
++        PJ_TEST_EQ(m->desc.fmt_count, 2, NULL, return -2240);
++#if PJMEDIA_SDP_NEG_ANSWER_SYMMETRIC_PT
++        PJ_TEST_TRUE(pj_strcmp2(&m->desc.fmt[0], "96") == 0, NULL,
++                     return -2250);
++        PJ_TEST_TRUE(pj_strcmp2(&m->desc.fmt[1], "99") == 0, NULL,
++                     return -2260);
++#else
++        PJ_TEST_TRUE(pj_strcmp2(&m->desc.fmt[0], "97") == 0, NULL,
++                     return -2250);
++        PJ_TEST_TRUE(pj_strcmp2(&m->desc.fmt[1], "98") == 0, NULL,
++                     return -2260);
++#endif
++    }
++
++    return 0;
++}
++
++static int sdp_neg_dup_enc_name_test(pj_pool_t *pool)
++{
++    pj_str_t h264 = pj_str("H264");
++    int rc;
++
++    PJ_TEST_SUCCESS(pjmedia_sdp_neg_register_fmt_match_cb(&h264,
++                                                          &h264_fmtp_match),
++                    NULL, return -2270);
++    rc = sdp_neg_dup_enc_name_run(pool);
++    pjmedia_sdp_neg_register_fmt_match_cb(&h264, NULL);
++
++    return rc;
++}
++
+ int sdp_neg_test()
+ {
+     unsigned i;
+@@ -1674,6 +1902,36 @@ int sdp_neg_test()
+         }
+     }
+ 
++    {
++        pj_pool_t *pool;
++
++        pool = pj_pool_create(mem, "sdp_neg_dup_fmt", 4000, 4000, NULL);
++        if (!pool)
++            return PJ_ENOMEM;
++
++        PJ_LOG(3,(THIS_FILE, "  sdp_neg_dup_fmt_test"));
++        status = sdp_neg_dup_fmt_test(pool);
++        pj_pool_release(pool);
++
++        if (status != 0)
++            return status;
++    }
++
++    {
++        pj_pool_t *pool;
++
++        pool = pj_pool_create(mem, "sdp_neg_dup_enc", 4000, 4000, NULL);
++        if (!pool)
++            return PJ_ENOMEM;
++
++        PJ_LOG(3,(THIS_FILE, "  sdp_neg_dup_enc_name_test"));
++        status = sdp_neg_dup_enc_name_test(pool);
++        pj_pool_release(pool);
++
++        if (status != 0)
++            return status;
++    }
++
+     return 0;
+ }
+ 
+diff --git a/pjsip/src/pjsip/sip_transaction.c b/pjsip/src/pjsip/sip_transaction.c
+index f16fc726..657ddf97 100644
+--- a/pjsip/src/pjsip/sip_transaction.c
++++ b/pjsip/src/pjsip/sip_transaction.c
+@@ -939,6 +939,7 @@ static pj_bool_t mod_tsx_layer_on_rx_request(pjsip_rx_data *rdata)
+     pj_str_t key;
+     pj_uint32_t hval = 0;
+     pjsip_transaction *tsx;
++    pj_str_t warn_text = {NULL, 0};
+ 
+     pjsip_tsx_create_key(rdata->tp_info.pool, &key, PJSIP_ROLE_UAS,
+                          &rdata->msg_info.cseq->method, rdata);
+@@ -981,11 +982,25 @@ static pj_bool_t mod_tsx_layer_on_rx_request(pjsip_rx_data *rdata)
+     if (rdata->msg_info.msg->line.req.method.id == tsx->method.id &&
+         rdata->msg_info.cseq->cseq != tsx->cseq)
+     {
++        warn_text = pj_str("Retransmission with different CSeq");
++    }
++    /* The transaction is looked up with the method in the CSeq header. A
++     * request with another method in the request line (see also
++     * pjsip_tsx_create_uas()) is not for this transaction, except ACK
++     * which is checked by the transaction.
++     */
++    else if (rdata->msg_info.msg->line.req.method.id != PJSIP_ACK_METHOD &&
++             pjsip_method_cmp(&rdata->msg_info.msg->line.req.method,
++                              &rdata->msg_info.cseq->method) != 0)
++    {
++        warn_text = pj_str("CSeq method differs from request method");
++    }
++
++    if (warn_text.slen) {
+         pjsip_endpoint* endpt = mod_tsx_layer.endpt;
+         pj_mutex_unlock( mod_tsx_layer.mutex);
+         if (endpt) {
+             pj_str_t hdr_name = pj_str("Warning");
+-            pj_str_t warn_text = pj_str("Retransmission with different CSeq");
+             pjsip_hdr hdr;
+             pjsip_generic_string_hdr warn_hdr;
+ 
+@@ -3867,9 +3882,9 @@ static pj_status_t tsx_on_state_confirmed( pjsip_transaction *tsx,
+         if (msg->type != PJSIP_REQUEST_MSG)
+             return PJSIP_ENOTREQUESTMSG;
+ 
+-        /* Must be an ACK request or a late INVITE retransmission. */
+-        pj_assert(msg->line.req.method.id == PJSIP_ACK_METHOD || 
+-                  msg->line.req.method.id == PJSIP_INVITE_METHOD);
++        /* ACK request or late INVITE retransmission, nothing to do. Any
++         * other request is ignored too.
++         */
+ 
+     } else if (event->type == PJSIP_EVENT_TIMER) {
+         /* Ignore overlapped retransmit timer.
+diff --git a/pjsip/src/pjsua-lib/pjsua_call.c b/pjsip/src/pjsua-lib/pjsua_call.c
+index 9b8e16db..dcb3bc90 100644
+--- a/pjsip/src/pjsua-lib/pjsua_call.c
++++ b/pjsip/src/pjsua-lib/pjsua_call.c
+@@ -4605,8 +4605,8 @@ static pj_status_t process_pending_reinvite(pjsua_call *call)
+                 conn = m->conn;
+                 if (!conn)
+                     conn = cur_sdp->conn;
+-                if (pj_strcmp2(&conn->addr, "0.0.0.0")==0 ||
+-                    pj_strcmp2(&conn->addr, "0")==0)
++                if (conn && (pj_strcmp2(&conn->addr, "0.0.0.0")==0 ||
++                             pj_strcmp2(&conn->addr, "0")==0))
+                 {
+                     if (!new_m->conn) {
+                         new_m->conn = PJ_POOL_ZALLOC_T(pool, pjmedia_sdp_conn);
+@@ -5803,8 +5803,9 @@ static void pjsua_call_on_rx_offer(pjsip_inv_session *inv,
+         if (!conn)
+             conn = offer->conn;
+ 
+-        if (pj_strcmp2(&conn->addr, "0.0.0.0")==0 ||
+-            pj_strcmp2(&conn->addr, "0")==0)
++        /* Disabled media may have no connection info */
++        if (conn && (pj_strcmp2(&conn->addr, "0.0.0.0")==0 ||
++                     pj_strcmp2(&conn->addr, "0")==0))
+         {
+             pjmedia_sdp_conn *a_conn = answer->media[i]->conn;
+ 
+@@ -6687,7 +6688,7 @@ static void pjsua_call_on_tsx_state_changed(pjsip_inv_session *inv,
+                 pj_ssize_t found_idx;
+ 
+                 delim = pj_str("\r\n");
+-                input = pj_str(rdata->msg_info.msg->body->data);
++                pj_strset(&input, (char*)body->data, body->len);
+                 found_idx = pj_strtok(&input, &delim, &token, 0);
+                 if (found_idx != input.slen) {
+                     /* Get signal/digit */
+@@ -6713,9 +6714,9 @@ static void pjsua_call_on_tsx_state_changed(pjsip_inv_session *inv,
+                             PJ_LOG(2, (THIS_FILE, "Invalid dtmf-relay format"));
+                         }
+ 
+-                        /* Get duration */
+-                        input.ptr += token.slen + 2;
+-                        input.slen -= (token.slen + 2);
++                        /* Get duration, from the rest after the first line */
++                        input.slen -= (token.ptr + token.slen - input.ptr);
++                        input.ptr = token.ptr + token.slen;
+ 
+                         val = pj_strstr(&input, &STR_DURATION);
+                         if (val && is_handled) {
+diff --git a/pjsip/src/pjsua-lib/pjsua_media.c b/pjsip/src/pjsua-lib/pjsua_media.c
+index c93d3de1..d75e42ba 100644
+--- a/pjsip/src/pjsua-lib/pjsua_media.c
++++ b/pjsip/src/pjsua-lib/pjsua_media.c
+@@ -283,7 +283,8 @@ static int get_media_ip_version(pjsua_call_media *call_med,
+         m = rem_sdp->media[call_med->idx];
+         c = m->conn? m->conn : rem_sdp->conn;
+ 
+-        if (pj_stricmp(&c->addr_type, &ID_IP6) == 0 &&
++        /* Disabled media may have no connection info */
++        if (c && pj_stricmp(&c->addr_type, &ID_IP6) == 0 &&
+             ipv6_use != PJSUA_IPV6_DISABLED)
+         {
+             /* Use IPv6. */
+@@ -1648,9 +1649,9 @@ static void sort_media(const pjmedia_sdp_session *sdp,
+         if (m->desc.port == 0)
+             score[i] -= 10;
+ 
+-        /* Is media inactive? */
++        /* Is media inactive? Disabled media may have no connection info */
+         if (pjmedia_sdp_media_find_attr2(m, "inactive", NULL) ||
+-            pj_strcmp2(&c->addr, "0.0.0.0") == 0)
++            (c && pj_strcmp2(&c->addr, "0.0.0.0") == 0))
+         {
+             //score[i] -= 10;
+             score[i] -= 1;
+diff --git a/pjsip/src/pjsua2/endpoint.cpp b/pjsip/src/pjsua2/endpoint.cpp
+index 99f43a49..910a2a55 100644
+--- a/pjsip/src/pjsua2/endpoint.cpp
++++ b/pjsip/src/pjsua2/endpoint.cpp
+@@ -939,17 +939,22 @@ void Endpoint::on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
+     prm.callId = call_id;
+     prm.rdata.fromPj(*rdata);
+ 
++    /* Take over the cloned rdata, the call may be gone after the callback
++     * (e.g. hung up by the application).
++     */
++    pjsip_rx_data *cloned_rdata = call->incoming_data;
++    call->incoming_data = NULL;
++
+     acc->onIncomingCall(prm);
+ 
+     /* Free cloned rdata. */
+-    pjsip_rx_data_free_cloned(call->incoming_data);
+-    call->incoming_data = NULL;
++    pjsip_rx_data_free_cloned(cloned_rdata);
+ 
+     /* disconnect if callback doesn't handle the call */
+     pjsua_call_info ci;
+ 
+-    pjsua_call_get_info(call_id, &ci);
+-    if (!pjsua_call_get_user_data(call_id) &&
++    if (pjsua_call_get_info(call_id, &ci) == PJ_SUCCESS &&
++        !pjsua_call_get_user_data(call_id) &&
+         ci.state != PJSIP_INV_STATE_DISCONNECTED)
+     {
+         pjsua_call_hangup(call_id, PJSIP_SC_INTERNAL_SERVER_ERROR, NULL, NULL);

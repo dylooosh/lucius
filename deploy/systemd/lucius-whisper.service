@@ -2,9 +2,12 @@
 Description=Lucius private local speech recognition
 After=network.target
 [Service]
-User=lucius
-Group=lucius
-ExecStart=/var/lib/lucius/voice-build/.local/bin/whisper-server -m /var/lib/lucius/voice-build/.whisper-models/ggml-tiny.en.bin --host 127.0.0.1 --port 8642 -t 2
+LimitCORE=0
+Slice=lucius.slice
+User=lucius-stt
+Group=lucius-stt
+Environment=LD_LIBRARY_PATH=/opt/lucius-stt/lib
+ExecStart=/opt/lucius-stt/bin/whisper-server -m /opt/lucius-stt/models/ggml-tiny.en.bin --host 127.0.0.1 --port 8642 -t 2
 Restart=on-failure
 CPUQuota=180%
 CPUWeight=20
@@ -14,6 +17,25 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+TasksMax=64
+UMask=0077
 StandardOutput=null
 StandardError=journal
 [Install]

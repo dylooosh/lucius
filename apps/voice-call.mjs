@@ -5,17 +5,19 @@ import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/reques
 import{ownerRequestedHangup,voiceInputAction}from'../packages/voice-policy.mjs';
 import{refreshCommittedVoiceReply}from'../packages/voice-commit.mjs';
 import{finishVoiceProcess}from'../packages/voice-process.mjs';
+import{holdVoiceTemp}from'../packages/voice-temp.mjs';
 import pg from'pg';import{readFile,mkdir,mkdtemp,rm}from'node:fs/promises';import{randomUUID}from'node:crypto';import{spawn}from'node:child_process';import{createInterface}from'node:readline';
 import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{Ledger,PgDatabase}from'../packages/ledger.mjs';import{planReply,commitReply,buildFinancialContext}from'../packages/conversation.mjs';import{deliverOne,recoverInterruptedSends}from'../packages/delivery.mjs';
 import{voiceOpening}from'../packages/voice-wording.mjs';
 process.umask(0o077);
 const cfg=await runtimeConfig();
+if(cfg.callsTemporarilyPaused===true)throw Error('operator_call_hold');
 const audioCheck=process.argv.includes('--audio-check');
 const pathCheck=process.argv.includes('--audio-path-check');
 if(pathCheck&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
 const conversationCheck=process.argv.includes('--conversation-check'),speechTrace=process.argv.includes('--trace-assistant-speech');
 if((conversationCheck||speechTrace)&&!process.argv.includes('--approved-test'))throw Error('operator_audio_check_requires_readiness');
-let speechTraceDirectory;
+let speechTraceDirectory,releaseTemp,releaseTrace;
 const requestIndex=process.argv.indexOf('--requested-job'),requestedId=requestIndex<0?null:process.argv[requestIndex+1],requestLease=requestIndex<0?null:process.argv[requestIndex+2];
 const alertIndex=process.argv.indexOf('--alert-job'),alertId=alertIndex<0?null:process.argv[alertIndex+1],alertLease=alertIndex<0?null:process.argv[alertIndex+2];
 if(alertId&&(!cfg.liveCalls||!cfg.alertPolicy?.enabled||!alertLease||requestedId))throw Error('automatic_alert_calls_disabled');
@@ -52,7 +54,7 @@ async function keepOpenAfterModelError(error){
  }
  listenAgain();
 }
-const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls,remindersEnabled:cfg.remindersEnabled===true};
+const channelCapabilities={operationalNotices:cfg.liveReplies===true,ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls,callsTemporarilyPaused:cfg.callsTemporarilyPaused===true,remindersEnabled:cfg.remindersEnabled===true};
 async function alertCallCheck(){
  const config=await runtimeConfig(),current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
  const {facts,transactions,context}=await buildFinancialContext({db,owner:current});
@@ -73,7 +75,7 @@ try{
  if(requestedId){const request=await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease});if(!cfg.ownerRequestedCalls||!request.allowed||!request.job.payload.dispatchStartedAt)throw Error('invalid_call_request');}
  if(alertId&&!(await alertCallCheck()).allowed)throw Error('invalid_alert_call');
  if(owner.settings.callsOptOut&&!requestedId&&!process.argv.includes('--approved-test'))throw Error('calls_opted_out');
- const speechHealth=await fetch('http://127.0.0.1:8642/health',{signal:AbortSignal.timeout(1500)});if(!speechHealth.ok)throw Error('recognition_unavailable_before_dial');
+ const speechHealth=await fetch('http://127.0.0.1:8642/health',{redirect:'error',signal:AbortSignal.timeout(1500)});if(!speechHealth.ok)throw Error('recognition_unavailable_before_dial');
  await recoverInterruptedSends(db,{channels:['voice']});
  const key=await readFile('/etc/lucius/credential.key'),auth=new EncryptedCredentialStore('/var/lib/lucius/auth',key);
  currentAuth=auth;
@@ -85,8 +87,9 @@ try{
  sessionId=randomUUID();await db.query("INSERT INTO call_sessions(owner_id,id,state,question_ids) VALUES($1,$2,'preparing',$3)",[owner.id,sessionId,JSON.stringify(opening.questions.map(q=>q.id))]);
  if(requestedId||alertId)await db.query("UPDATE jobs SET payload=jsonb_set(payload,'{callSessionId}',$3::jsonb) WHERE owner_id=$1 AND id=$2",[owner.id,requestedId||alertId,JSON.stringify(sessionId)]);
  await mkdir('/var/lib/lucius/voice-tmp',{recursive:true,mode:0o700});tempDirectory=await mkdtemp('/var/lib/lucius/voice-tmp/session-');
- if(speechTrace){await mkdir('/var/lib/lucius/voice-diagnostics',{recursive:true,mode:0o700});speechTraceDirectory=await mkdtemp('/var/lib/lucius/voice-diagnostics/session-');}
- child=spawn('/var/lib/lucius/voice-build/venv/bin/python',['/opt/lucius/voice/bridge.py'],{stdio:['pipe','pipe','ignore'],detached:true,env:{...process.env,TMPDIR:tempDirectory}});
+ releaseTemp=await holdVoiceTemp(tempDirectory);
+ if(speechTrace){await mkdir('/var/lib/lucius/voice-diagnostics',{recursive:true,mode:0o700});speechTraceDirectory=await mkdtemp('/var/lib/lucius/voice-diagnostics/session-');releaseTrace=await holdVoiceTemp(speechTraceDirectory);}
+ child=spawn('/opt/lucius-voice-build/venv/bin/python',['/opt/lucius/voice/bridge.py'],{stdio:['pipe','pipe','ignore'],detached:true,env:{HOME:'/var/lib/lucius',PATH:'/usr/local/bin:/usr/bin:/bin',LANG:'C.UTF-8',TMPDIR:tempDirectory}});
  child.stdin.on('error',()=>{});
  if(requestedId)requestMonitor=setInterval(async()=>{
   if(requestMonitorBusy||closed)return;requestMonitorBusy=true;
@@ -190,6 +193,8 @@ try{
 finally{
  if(child&&!closed){if(outcome.connected)await new Promise(resolve=>setTimeout(resolve,800));await finishVoiceProcess(child);}
  clearInterval(requestMonitor);
+ if(releaseTemp)await releaseTemp();
+ if(releaseTrace)await releaseTrace();
  if(tempDirectory)await rm(tempDirectory,{recursive:true,force:true});
  if(feedbackQuestion)await db.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=$2 AND state='open'",[owner.id,feedbackQuestion.id]);
  if(sessionId)await db.query("UPDATE call_sessions SET state='ended' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);

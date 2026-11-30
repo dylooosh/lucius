@@ -46,21 +46,156 @@
  
  
  def _rm(path: str) -> None:
-@@ -348,9 +322,8 @@
+@@ -220,257 +194,13 @@
+     return text
  
  
- def _wsrv_warm():
+-def _transcribe(wav: str) -> str:
+-    out = subprocess.run([WHISPER_BIN, "-m", WHISPER_MODEL, "-f", wav, "-nt", "-t", "8"],
+-                         capture_output=True, text=True)
+-    if out.returncode != 0:
+-        _dlog(f"whisper-cli failed (rc={out.returncode}): {out.stderr.strip()[-200:]}")
+-    return _clean_text(out.stdout)
+-
+-
+-# --- persistent whisper-server: load model once (lazy), reap after idle ---------------
+-import threading
+-
+-_WSRV_URL = f"http://{WHISPER_SERVER_HOST}:{WHISPER_SERVER_PORT}"
+-_wsrv_proc = None
+-_wsrv_last_use = 0.0
+-_wsrv_lock = threading.Lock()
+-_wsrv_reaper = None
+-_wsrv_down_logged = False   # log the CLI fallback once per outage, not on every 0.3s poll
+-
+-
+-def _wsrv_health() -> bool:
+-    try:
+-        urllib.request.urlopen(_WSRV_URL + "/", timeout=1)
+-        return True
+-    except urllib.error.HTTPError:
+-        return True       # server answered (e.g. 404) -> it's up
+-    except Exception:
+-        return False      # connection refused / timeout -> down
+-
+-
+-def _wsrv_kill_strays():
+-    """Kill any whisper-server already on our port that ISN'T ours — i.e. an orphan left by
+-    a previous (dead) MCP process. POSIX best-effort; called before re-spawning."""
+-    if IS_WIN:
+-        return
+-    try:
+-        out = subprocess.run(["pgrep", "-f", f"whisper-server.*--port {WHISPER_SERVER_PORT}"],
+-                             capture_output=True, text=True, timeout=5).stdout
+-    except Exception:
+-        return
+-    keep = {os.getpid(), _wsrv_proc.pid if _wsrv_proc is not None else -1}
+-    for tok in out.split():
+-        try:
+-            pid = int(tok)
+-        except ValueError:
+-            continue
+-        if pid not in keep:
+-            try:
+-                os.kill(pid, signal.SIGTERM)
+-            except Exception:
+-                pass
+-
+-
+-def _wsrv_terminate():
+-    """Stop the whisper-server (and its watchdog) — the whole process group on POSIX so
+-    nothing is left behind. Caller holds _wsrv_lock (or it's shutdown). Lock-free itself."""
+-    global _wsrv_proc
+-    p, _wsrv_proc = _wsrv_proc, None
+-    if p is None:
+-        return
+-    try:
+-        if IS_WIN:
+-            p.terminate()
+-        else:
+-            os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+-    except Exception:
+-        try:
+-            p.terminate()
+-        except Exception:
+-            pass
+-
+-
+-def _wsrv_reaper_loop():
+-    while True:
+-        time.sleep(20)
+-        with _wsrv_lock:
+-            if _wsrv_proc is None:
+-                return
+-            if time.time() - _wsrv_last_use > WHISPER_SERVER_IDLE_SEC:
+-                _wsrv_terminate()   # idle too long -> free it (kills the whole group)
+-                return              # a future call re-spawns + re-arms
+-
+-
+-def _wsrv_spawn():
+-    """Start the server if it isn't up (non-blocking) and arm the idle reaper.
+-
+-    The server's lifetime is tied to THIS process: on POSIX it runs under a tiny `sh`
+-    watchdog that kills it the moment our PID is gone, so a dead/killed MCP can NEVER leave
+-    an orphaned whisper-server. (The previous design detached the server and kept the reaper
+-    only in the parent — when the parent died, the reaper died with it and the server ran
+-    forever; observed as a 2.75-day-old orphan with PPID=1.)"""
+-    global _wsrv_proc, _wsrv_reaper, _wsrv_last_use
+-    with _wsrv_lock:
+-        if _wsrv_health() or (_wsrv_proc is not None and _wsrv_proc.poll() is None):
+-            return
+-        _wsrv_kill_strays()   # clear any orphan from a previous dead MCP before re-spawning
+-        try:
+-            if IS_WIN:
+-                _wsrv_proc = subprocess.Popen(
+-                    [WHISPER_SERVER_BIN, "-m", WHISPER_SERVER_MODEL,
+-                     "--host", WHISPER_SERVER_HOST, "--port", str(WHISPER_SERVER_PORT)],
+-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+-                    **detached_popen_kwargs())
+-            else:
+-                # sh watchdog: run the server, then exit (killing it) once our PID is gone.
+-                # Own session so the reaper / atexit can killpg the whole group.
+-                watchdog = ('"$1" -m "$2" --host "$3" --port "$4" & srv=$!; '
+-                            f'while kill -0 {os.getpid()} 2>/dev/null; do sleep 5; done; '
+-                            'kill "$srv" 2>/dev/null')
+-                _wsrv_proc = subprocess.Popen(
+-                    ["/bin/sh", "-c", watchdog, "sh", WHISPER_SERVER_BIN, WHISPER_SERVER_MODEL,
+-                     WHISPER_SERVER_HOST, str(WHISPER_SERVER_PORT)],
+-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+-                    start_new_session=True)
+-            _wsrv_last_use = time.time()
+-        except FileNotFoundError:
+-            _wsrv_proc = None
+-            return
+-        if _wsrv_reaper is None or not _wsrv_reaper.is_alive():
+-            _wsrv_reaper = threading.Thread(target=_wsrv_reaper_loop, daemon=True)
+-            _wsrv_reaper.start()
+-
+-
+-# On clean interpreter exit, take the whisper-server down too (belt-and-suspenders alongside
+-# the sh watchdog, which also covers SIGKILL where atexit can't run).
+-atexit.register(_wsrv_terminate)
+-
+-
+-def _wsrv_warm():
 -    """Kick off the model load now (e.g. when a call connects) without blocking."""
 -    if not _wsrv_health():
 -        _wsrv_spawn()
-+    # Lucius's dedicated supervisor owns the server; never spawn a competing decoder.
-+    return
- 
- 
- def _wsrv_ready(wait_sec: float = 12.0) -> bool:
-@@ -366,111 +339,11 @@
- 
- 
+-
+-
+-def _wsrv_ready(wait_sec: float = 12.0) -> bool:
+-    if _wsrv_health():
+-        return True
+-    _wsrv_spawn()
+-    end = time.time() + wait_sec
+-    while time.time() < end:
+-        if _wsrv_health():
+-            return True
+-        time.sleep(0.2)
+-    return False
+-
+-
++# The dedicated, isolated supervisor owns recognition. No CLI or spawned fallback.
  def _transcribe_stream(wav: str) -> str:
 -    """Fast transcription via the persistent whisper-server; whisper-cli fallback."""
 -    global _wsrv_last_use, _wsrv_down_logged
@@ -175,7 +310,7 @@
  
  
  def _listen_summary(st: dict, wav_bytes: int, result: str, hangup: bool = False) -> None:
-@@ -513,22 +386,8 @@
+@@ -513,22 +243,8 @@
  
  
  def _tail_rms(path: str, seconds: float = 0.25) -> float:
@@ -200,7 +335,7 @@
  
  
  class _Call(pj.Call):
-@@ -539,6 +398,7 @@
+@@ -539,6 +255,7 @@
      def onCallState(self, prm):
          ci = self.getInfo()
          self.session.last_state = ci.state
@@ -208,7 +343,7 @@
          if ci.state == pj.PJSIP_INV_STATE_CONFIRMED:
              self.session.connected = True
          if ci.state == pj.PJSIP_INV_STATE_DISCONNECTED:
-@@ -562,6 +422,7 @@
+@@ -562,6 +279,7 @@
          self.connected = False
          self.disconnected = False
          self.last_state = None
@@ -216,7 +351,7 @@
          self.noise_floor = 0.0  # ambient RMS measured at call connect (see place_call)
          self.half_duplex = HALF_DUPLEX  # flips on if speaker echo is detected mid-call
          self.log = []          # unified conversation timeline (claude + user turns)
-@@ -623,14 +484,18 @@
+@@ -623,14 +341,14 @@
          if _stun:
              cfg.uaConfig.stunServer.append(_stun)
              print(f"[ringback] STUN enabled: {_stun}", file=sys.stderr, flush=True)
@@ -224,19 +359,19 @@
 +        configure_media(cfg)
          self.ep.libInit(cfg)
  
-         self.ep.transportCreate(pj.PJSIP_TRANSPORT_UDP, pj.TransportConfig())
-         tls = pj.TransportConfig()
+-        self.ep.transportCreate(pj.PJSIP_TRANSPORT_UDP, pj.TransportConfig())
+-        tls = pj.TransportConfig()
 -        tls.tlsConfig.verifyServer = False
-+        tls.tlsConfig.verifyServer = True
-+        tls.tlsConfig.CaListFile = "/etc/ssl/certs/ca-certificates.crt"
-         tls.tlsConfig.method = pj.PJSIP_TLSV1_2_METHOD
-         self.ep.transportCreate(pj.PJSIP_TRANSPORT_TLS, tls)
+-        tls.tlsConfig.method = pj.PJSIP_TLSV1_2_METHOD
+-        self.ep.transportCreate(pj.PJSIP_TRANSPORT_TLS, tls)
++        from lucius_security import configure_tls_transport
++        configure_tls_transport(self.ep, pj)
          self.ep.libStart()
 +        prefer_wideband(self.ep)
          # We never use the local sound card — all media is file<->call(RTP). On headless
          # Linux / containers we force a NULL audio device so pjsua2 never needs a real one
          # (this is what lets the engine run fully headless). On macOS we KEEP the existing,
-@@ -646,6 +511,8 @@
+@@ -646,14 +364,16 @@
                  print(f"[ringback] setNullDev() failed: {e}", file=sys.stderr)
  
          acfg = pj.AccountConfig()
@@ -245,7 +380,24 @@
          # add the caller-ID display name to the From header if configured
          acfg.idUri = f'"{SIP_DISPLAY_NAME}" <{SIP_ID}>' if SIP_DISPLAY_NAME else SIP_ID
          acfg.regConfig.registrarUri = ""    # do NOT register (avoids self-call fork)
-@@ -695,6 +562,10 @@
+         acfg.sipConfig.authCreds.append(
+             pj.AuthCredInfo("digest", "*", SIP_USER, 0, SIP_PASS))
+         acfg.sipConfig.proxies.append(SIP_PROXY)
+-        acfg.mediaConfig.srtpUse = pj.PJMEDIA_SRTP_MANDATORY
+-        acfg.mediaConfig.srtpSecureSignaling = 0
++        from lucius_security import require_secure_media
++        require_secure_media(acfg, pj)
+         # RTP media port base. Default (0) keeps pjsua's 4000; override (VOICE_RTP_PORT) when
+         # a second instance must coexist with the running MCP server (which holds 4000/4002).
+         rtp_port = int(os.environ.get("VOICE_RTP_PORT", "0"))
+@@ -688,13 +408,16 @@
+                       % (self.noise_floor,
+                          _eff_threshold(LISTEN_RMS_BASE, self.noise_floor, LISTEN_NOISE_FACTOR),
+                          _eff_threshold(BARGE_RMS_BASE, self.noise_floor), LISTEN_END_RMS))
+-                _wsrv_warm()   # lazily start the whisper-server now so it's ready to capture
+                 return True
+             if self.disconnected:
+                 return False
          return False
  
      def speak(self, text: str):
@@ -256,7 +408,7 @@
          self._reg()
          if not (self.connected and self.aud):
              return "not connected"
-@@ -752,6 +623,9 @@
+@@ -752,6 +475,9 @@
              _listen_summary(st, wav_bytes, "", hangup=True)
              _rm(rec_wav)
              return ""
@@ -266,7 +418,7 @@
          snap = _wav_snapshot(rec_wav)            # full audio with a correct header
          final = _transcribe_stream(snap) if snap else ""
          if snap:
-@@ -783,6 +657,10 @@
+@@ -783,6 +509,10 @@
          If the call is in half-duplex (speaker echo detected, or VOICE_HALF_DUPLEX),
          barge-in is skipped: we speak fully, drain the echo tail, then listen.
          """

@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile, lstat, rm } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile, lstat, rm, open } from 'node:fs/promises';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
 export class EncryptedCredentialStore {
@@ -34,6 +34,9 @@ export class EncryptedCredentialStore {
     try {
       await writeFile(temporary,envelope,{flag:'wx',mode:0o600,flush:true});
       await rename(temporary,path.join(this.directory,'session.enc'));
+      // A rotated refresh token must survive a host crash after the atomic rename.
+      const directory=await open(this.directory,'r');
+      try{await directory.sync();}finally{await directory.close();}
     } finally {await rm(temporary,{force:true});}
   }
 }

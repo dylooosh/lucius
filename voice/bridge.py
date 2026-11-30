@@ -6,7 +6,7 @@ def emit(event):
 
 if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     config = json.loads(sys.stdin.readline())
-    root = '/var/lib/lucius/voice-build'
+    root = '/opt/lucius-voice-build'
     from lucius_models import piper_model_path
     pj = root + '/build/pjproject-2.17'
     env = os.environ.copy()

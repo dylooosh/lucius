@@ -2,7 +2,10 @@
 Description=Lucius private message receiver
 After=postgresql.service
 Requires=postgresql.service
+Requires=lucius-metadata-firewall.service
+After=lucius-metadata-firewall.service
 [Service]
+Slice=lucius.slice
 User=lucius
 Group=lucius
 WorkingDirectory=/var/lib/lucius
@@ -14,5 +17,21 @@ ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/lucius
 UMask=0077
+MemoryMax=384M
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+TasksMax=128
 [Install]
 WantedBy=multi-user.target

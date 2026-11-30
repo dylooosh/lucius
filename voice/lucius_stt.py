@@ -1,4 +1,5 @@
 import math,wave,json,time,re,urllib.request
+from lucius_local_http import local_request
 from lucius_pcm import recognition_wav
 _last={}
 
@@ -7,7 +8,7 @@ def reset_recognition_metrics():
     global _last
     _last={}
 
-def recognition_ready(request=urllib.request.urlopen):
+def recognition_ready(request=local_request):
     try:
         with request('http://127.0.0.1:8642/health',timeout=1) as response:return response.status==200
     except Exception:return False
@@ -19,7 +20,7 @@ def recognition_fields(path):
     context=min(1500,max(512,math.ceil((duration*50+64)/64)*64))
     return {'best_of':1,'beam_size':1,'audio_ctx':context,'temperature':0,'temperature_inc':0,'max_context':0,'language':'en','response_format':'verbose_json','token_timestamps':'false','no_timestamps':'true','no_language_probabilities':'true'}
 
-def transcribe(path,request=urllib.request.urlopen):
+def transcribe(path,request=local_request):
     global _last
     started=time.monotonic();reset_recognition_metrics()
     try:
