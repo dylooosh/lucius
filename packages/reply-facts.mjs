@@ -1,3 +1,4 @@
+import{hasUncommittedCompletion,hasForbiddenFinancialAction}from'./completion-claims.mjs';
 import {money} from './finance.mjs';
 // Monetary prose is rendered from named ledger facts; model arithmetic is rejected.
 export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
@@ -37,10 +38,11 @@ export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
 }
 export function renderReply(template,refs,{intent=null,allowConversationQuestions=false,committedType=null}={}){
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
+ if(hasForbiddenFinancialAction(template))throw Error('unsupported_financial_action_claim');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
- const permitted={answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
+ const permitted={confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
  const claims=permitted.reduce((value,verb)=>value.replace(new RegExp('\\b'+verb+'\\b','gi'),''),template);
- if(/\b(?:saved|updated|changed|scheduled|cancelled|canceled|recorded|marked|deferred)\b/i.test(claims))throw Error('uncommitted_claim');
+ if(hasUncommittedCompletion(claims))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
  if(questions.length>1||(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?')))throw Error('untracked_question');
@@ -57,6 +59,7 @@ export function committedAcknowledgement(intent,{channel='text'}={}){
   annotate_transaction:'Saved the transaction note.',
   defer_questions:'Deferred those questions. They remain unresolved.',
   acknowledge_event:'Acknowledged.',
+  acknowledge_events:'Got it.',
   propose_budget:'Saved a budget proposal. It requires private confirmation before it takes effect.',
   save_routine_rule:'Saved the routine-question rule. Critical alerts are unaffected.',
   revoke_rule:'Revoked the rule.',

@@ -1,3 +1,5 @@
+import{saveTransactionCategory}from'./transaction-categories.mjs';
+import{saveCashFlow,deleteCashFlow,confirmCashFlowCoverage,confirmAvailableBalance,confirmCashFlowBasis}from'./cash-flow-schedules.mjs';
 import{saveReminder}from'./reminders.mjs';
 import { randomUUID } from 'node:crypto';
 import { reconcile } from './finance.mjs';
@@ -75,7 +77,18 @@ export class Ledger {
       const reminderIds=(await tx.query("SELECT j.id FROM jobs j WHERE j.owner_id=$1 AND j.kind='reminder' AND (j.state IN ('queued','running') OR (j.state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.owner_id=j.owner_id AND o.payload->>'reminderId'=j.id AND o.state='queued')))",[owner])).rows.map(r=>r.id);
       validateIntent(intent,{reminderIds,version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds});
       if(['create_reminder','cancel_reminder'].includes(intent.type)&&ownerRow.settings.remindersEnabled!==true)throw Error('reminders_not_enabled');
-      if(intent.type==='create_reminder'){
+      if(intent.type==='confirm_available_balance'){
+        await confirmAvailableBalance(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Saved your confirmed available balance, with its as-of time.']};
+      }else if(intent.type==='confirm_cash_flow_basis'){
+        await confirmCashFlowBasis(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Confirmed which scheduled entries that balance already includes.']};
+      }else if(intent.type==='save_cash_flow'){
+        await saveCashFlow(tx,{owner,intent,sourceMessage:messageId});
+        ackPayload={bubbles:['Saved that expected '+(intent.entryType==='income'?'income':'payment')+' in your cash-flow plan.']};
+      }else if(intent.type==='delete_cash_flow'){
+        await deleteCashFlow(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Removed that entry from your cash-flow plan.']};
+      }else if(intent.type==='confirm_cash_flow_coverage'){
+        await confirmCashFlowCoverage(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Confirmed the schedule coverage for that date range.']};
+      }else if(intent.type==='create_reminder'){
         const reminder=await saveReminder(tx,{owner,intent,sourceMessage:messageId,policy:ownerRow.settings.notificationPolicy});
         ackPayload={bubbles:['Reminder set for '+new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',dateStyle:'medium',timeStyle:'short'}).format(new Date(reminder.dueAt))+' Pacific.']};
       }else if(intent.type==='cancel_reminder'){
@@ -112,12 +125,14 @@ export class Ledger {
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,'purpose:'+intent.transactionId,content]);
         await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+intent.transactionId]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+intent.transactionId]);
-      } else if (intent.type === 'acknowledge_event') {
-        await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,intent.eventId]);
-        const qs = (await tx.query('SELECT id FROM questions WHERE owner_id=$1 AND event_id=$2',[owner,intent.eventId])).rows;
-        const evidence=(await tx.query('SELECT evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,intent.eventId])).rows[0]?.evidence;
-        if(evidence?.kind!=='classification_review')await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND event_id=$2",[owner,intent.eventId,content]);
+      } else if (['acknowledge_event','acknowledge_events'].includes(intent.type)) {
+       for(const eventId of intent.type==='acknowledge_events'?intent.eventIds:[intent.eventId]){
+        await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,eventId]);
+        const qs = (await tx.query('SELECT id FROM questions WHERE owner_id=$1 AND event_id=$2',[owner,eventId])).rows;
+        const evidence=(await tx.query('SELECT evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,eventId])).rows[0]?.evidence;
+        if(evidence?.kind!=='classification_review')await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND event_id=$2",[owner,eventId,content]);
         for (const q of qs) await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q.id]);
+       }
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
         await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
@@ -133,12 +148,14 @@ export class Ledger {
         await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{callsOptOut}','true'::jsonb) WHERE id=$1",[owner]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind IN ('call','requested_call','event_call') AND state IN ('queued','running')",[owner]);
       }
+      if(intent.category!==undefined)await saveTransactionCategory(tx,{owner,intent,sourceMessage:messageId,version:expectedVersion+1});
       // A newly confirmed exclusion withdraws the associated payment review
       // immediately, before the next background bank reconciliation runs.
       await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer']]);
       await tx.query("UPDATE questions q SET state='suppressed' FROM events e WHERE q.owner_id=$1 AND e.owner_id=q.owner_id AND e.id=q.event_id AND e.status='resolved' AND e.evidence->>'kind'='payment_review' AND q.state IN ('open','deferred')",[owner]);
       await tx.query("UPDATE jobs j SET state='cancelled' FROM questions q WHERE j.owner_id=$1 AND q.owner_id=j.owner_id AND q.id=j.question_id AND q.state<>'open' AND j.kind IN ('event_text','event_call') AND j.state IN ('queued','running')",[owner]);
       await tx.query("UPDATE outbox o SET state='cancelled' FROM questions q WHERE o.owner_id=$1 AND q.owner_id=o.owner_id AND q.id=o.payload->'alert'->>'questionId' AND q.state<>'open' AND o.state='queued'",[owner]);
+      if(['save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent.type))await tx.query("INSERT INTO jobs(owner_id,id,key,kind,payload,due_at) VALUES($1,$2,$3,'cash_flow_reconcile',$4,now()) ON CONFLICT DO NOTHING",[owner,id(),'cash-flow-reconcile:'+messageId,{sourceMessage:messageId}]);
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
       const outcome = {saved:true, version:expectedVersion+1, type:intent.type, requiresConfirmation:intent.type==='propose_budget'};

@@ -3,23 +3,23 @@ import {buildFinancialContext,planReply} from './conversation.mjs';
 import {alertSourceFresh,checkAlert,persistAlertText,rescheduleAlert,claimAlertCall} from './alert-dispatch.mjs';
 
 export async function handleAlertText({db,ledger,owner,job,auth,config}){
- const {facts,transactions}=await buildFinancialContext({db,owner});
- const args={owner,job,policy:config.alertPolicy,transactions,sourceFresh:alertSourceFresh(facts)};
+ const {facts,transactions,context}=await buildFinancialContext({db,owner});
+ const args={owner,job,policy:config.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts)};
  const check=await checkAlert(db,args);
  if(!check.allowed){
   if(['quiet_hours','current_source_unavailable'].includes(check.reason))await rescheduleAlert(db,job,check);
   else await ledger.finish(job);
   return {held:check.reason};
  }
- const plan=await planReply({db,owner,auth,message:'Write a payment-review alert about activeAlert. Ask the owner to check whether this payment was expected, using the current bank observation without presuming they recognize it.',conversationPhase:'event_text',alertScope:{eventId:job.payload.eventId,transactionId:job.payload.transactionId,questionId:job.question_id}});
+ const plan=await planReply({db,owner,auth,message:job.payload.cashFlowAccountId?'Write a conditional cash-flow warning about activeAlert. Explain the projected shortfall from confirmed scheduled movements, the date and account, and ask whether the schedule needs an update. This is not a purchase or a claim of actual overdraft.':'Write a payment-review alert about activeAlert. Ask the owner to check whether this payment was expected, using the current bank observation without presuming they recognize it.',conversationPhase:'event_text',alertScope:{eventId:job.payload.eventId,transactionId:job.payload.transactionId,cashFlowAccountId:job.payload.cashFlowAccountId,questionId:job.question_id}});
  const saved=await persistAlertText(db,{...args,plan});
  if(saved.held)await rescheduleAlert(db,job,{reason:saved.held,retryAt:saved.retryAt});
  return saved;
 }
 
 export async function handleAlertCall({db,ledger,owner,job,config,run}){
- const {facts,transactions}=await buildFinancialContext({db,owner});
- const claim=await claimAlertCall(db,{owner,job,policy:config.alertPolicy,transactions,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
+ const {facts,transactions,context}=await buildFinancialContext({db,owner});
+ const claim=await claimAlertCall(db,{owner,job,policy:config.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
  if(!claim.allowed){
   if(['quiet_hours','current_source_unavailable','pending_owner_message'].includes(claim.reason))await rescheduleAlert(db,job,claim);
   else await db.query("UPDATE jobs SET state='held',lease_until=NULL WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);

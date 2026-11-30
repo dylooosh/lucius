@@ -55,14 +55,14 @@ async function keepOpenAfterModelError(error){
 const channelCapabilities={ownerRequestedCalls:cfg.ownerRequestedCalls,automaticCalls:cfg.liveCalls,remindersEnabled:cfg.remindersEnabled===true};
 async function alertCallCheck(){
  const config=await runtimeConfig(),current=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
- const {facts,transactions}=await buildFinancialContext({db,owner:current});
- return activeAlertCall(db,{owner:current,jobId:alertId,leaseToken:alertLease,policy:config.alertPolicy,transactions,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
+ const {facts,transactions,context}=await buildFinancialContext({db,owner:current});
+ return activeAlertCall(db,{owner:current,jobId:alertId,leaseToken:alertLease,policy:config.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
 }
 async function planOpening(current){
  if(alertId){
   const check=await alertCallCheck();
   if(!check.allowed&&!outcome.connected)throw Error('alert_no_longer_eligible');
-  return planReply({db,owner:current,auth:currentAuth,message:check.allowed?'Begin the call about activeAlert. Introduce yourself naturally, explain the specific payment you need the owner to check, and ask whether it was expected. Do not assume they recognize it.':'The payment-review question that prompted this call is no longer actionable. Greet the owner naturally, do not repeat the settled question, and let them choose whether there is anything they want to discuss.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false},alertScope:check.allowed?{eventId:check.job.payload.eventId,transactionId:check.job.payload.transactionId,questionId:check.job.question_id}:null});
+  return planReply({db,owner:current,auth:currentAuth,message:check.allowed?'Begin the call about activeAlert. Introduce yourself naturally and explain the issue without assuming the owner recognizes it. For a purchase, ask whether it was expected. For a cash-flow projection, explain the conditional shortfall and ask whether the confirmed schedule needs correction; do not describe it as a new charge or an actual overdraft.':'The payment-review question that prompted this call is no longer actionable. Greet the owner naturally, do not repeat the settled question, and let them choose whether there is anything they want to discuss.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false},alertScope:check.allowed?{eventId:check.job.payload.eventId,transactionId:check.job.payload.transactionId,cashFlowAccountId:check.job.payload.cashFlowAccountId,questionId:check.job.question_id}:null});
  }
  return planReply({db,owner:current,auth:currentAuth,message:requestedId||conversationCheck?'Begin the conversation the owner requested. Greet them naturally and let them choose the topic.':'Begin a natural check-in with the highest-priority unresolved issue, if there is one.',channel:'voice',channelCapabilities,voiceSession:{phase:'opening',mayEndCall:false,ownerRequested:!!requestedId||conversationCheck}});
 }

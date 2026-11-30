@@ -1,3 +1,4 @@
+import{queueCashFlowAlerts}from'../packages/cash-flow-alerts.mjs';
 import{scheduleCorrections}from'../packages/reports.mjs';
 import{queuePaymentAlerts}from'../packages/alert-queue.mjs';
 import{buildFinancialContext}from'../packages/conversation.mjs';
@@ -22,6 +23,10 @@ try{
   const sourceFresh=facts.coverage.length>0&&facts.coverage.every(source=>source.initialized&&!source.error&&!source.stale);
   const queued=await queuePaymentAlerts({db,owner:owner.id,transactions,policy:config.alertPolicy,sourceFresh});
   console.log(JSON.stringify({paymentAlertsQueued:queued}));
+  const riskOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];
+  const risk=await buildFinancialContext({db,owner:riskOwner});
+  const riskQueued=await queueCashFlowAlerts({db,owner:riskOwner,forecasts:risk.context.cashFlow.accounts,policy:config.alertPolicy,sourceFresh:risk.facts.coverage.length>0&&risk.facts.coverage.every(c=>c.initialized&&!c.error&&!c.stale)});
+  if(riskQueued.held)await ledger.enqueue(riskOwner.id,'cash-flow-reconcile:bank:'+riskOwner.version,'cash_flow_reconcile',{},new Date().toISOString());
  }
  if(result.complete&&config.scheduledReports){try{
   const owner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];

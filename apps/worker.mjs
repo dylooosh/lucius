@@ -1,3 +1,5 @@
+import{refreshCommittedTextReply}from'../packages/text-commit.mjs';
+import{queueCashFlowAlerts}from'../packages/cash-flow-alerts.mjs';
 import{advanceReminderGate}from'../packages/reminder-launch-gate.mjs';
 import{coordinateLaunch}from'../packages/launch-coordinator.mjs';
 import{alertQuietTime}from'../packages/alert-policy.mjs';
@@ -36,10 +38,17 @@ try{
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  if(job){
- if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder'].includes(job.kind))throw Error('unsupported_job');
+ if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder','cash_flow_reconcile'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
+ if(job.kind==='cash_flow_reconcile'){
+  const currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0],risk=await buildFinancialContext({db,owner:currentOwner});
+  const result=await queueCashFlowAlerts({db,owner:currentOwner,forecasts:risk.context.cashFlow.accounts,policy:config.alertPolicy,sourceFresh:alertSourceFresh(risk.facts)});
+  if(result.held)await db.query("UPDATE jobs SET state='queued',due_at=now()+interval '30 seconds',lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner.id,job.id,job.lease_token]);
+  else await ledger.finish(job);message=null;
+ }
+
  if(job.kind==='reminder'&&config.remindersEnabled!==true&&!config.reminderAcceptanceIds?.includes(job.id)){await db.query("UPDATE jobs SET state='held' WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner.id,job.id,job.lease_token]);message=null;}
  else if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy});message=null;}
  if(job.kind==='event_text'){await handleAlertText({db,ledger,owner,job,auth,config});message=null;}
@@ -91,7 +100,12 @@ try{
  if(message){
  const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});
  if(job.kind==='inbound_text'){
- await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
+ const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
+ if(committed?.saved&&['answer_question','annotate_transaction','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent?.type)){
+  try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,remindersEnabled:config.remindersEnabled===true}});}
+  catch{console.log(JSON.stringify({committedTextReceiptPreserved:true}));}
+ }
+
  }
  else {const persisted=await persistReport(db,{owner:owner.id,key:job.payload.periodKey||job.key,facts,bubbles,materialCorrectionCents:job.kind==='month-end-correction'?config.reportCorrectionThresholdCents:null,now:new Date().toISOString(),currentDate:localDate(new Date()),jobDate:job.payload.date,aiAvailable:true,expectedVersion:Number(owner.version)});
  if(persisted.held){
@@ -115,13 +129,6 @@ try{
    if(!last||Date.now()-Date.parse(last)<24*3600000)return {allowed:false,reason:'inactivity_not_complete'};
   }
   if(row.key.startsWith('daily:')||row.key.startsWith('month-end:')){
-   if(row.key==='setup:inactivity-delivery-check'){
-   if(alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return {allowed:false,reason:'quiet_hours'};
-   const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
-   if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
-   const last=(await db.query("SELECT max(created_at) AS at FROM messages WHERE owner_id=$1 AND channel='text'",[row.owner_id])).rows[0].at;
-   if(!last||Date.now()-Date.parse(last)<24*3600000)return {allowed:false,reason:'inactivity_not_complete'};
-  }
   if(row.key.startsWith('daily:')&&row.key.slice(6)!==localDate(new Date()))return {allowed:false,cancel:true,reason:'expired_daily'};
    const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
    if(quiet.quiet)return {allowed:false,reason:'quiet_hours'};
@@ -136,7 +143,7 @@ try{
   }
   if(!row.payload.alert)return {allowed:true};
   const currentConfig=await runtimeConfig(),currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[row.owner_id])).rows[0];
-  const {facts,transactions}=await buildFinancialContext({db,owner:currentOwner});
-  return checkAlertTextDelivery(db,{row,owner:currentOwner,policy:currentConfig.alertPolicy,transactions,sourceFresh:alertSourceFresh(facts)});
+  const {facts,transactions,context}=await buildFinancialContext({db,owner:currentOwner});
+  return checkAlertTextDelivery(db,{row,owner:currentOwner,policy:currentConfig.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts)});
  }});if(!delivery.empty)console.log(JSON.stringify(delivery));
 }catch(e){console.log(JSON.stringify({held:true,error:e.code||'runtime_unavailable'}));process.exitCode=1;}finally{await lock.query('SELECT pg_advisory_unlock(719342)');lock.release();await pool.end();}

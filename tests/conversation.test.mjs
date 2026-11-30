@@ -37,3 +37,17 @@ test('A classification commit never delivers financial facts computed before tha
  assert.equal((await db.query('SELECT purpose FROM transaction_annotations')).rows[0].purpose,'spending');
  }finally{await db.close();}
 });
+test('A purchase explanation survives beyond recent chat, and individual observed amounts remain answerable during incomplete reconciliation',async()=>{
+ const db=new PGlite();try{
+  for(const file of ['001_core.sql','002_liabilities.sql'])await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{spendingBudgetCents:100000}]);await db.exec("INSERT INTO plaid_items(owner_id,id) VALUES('owner','item')");
+  const tx={id:'remembered',date:localDate(new Date()),merchant:'Synthetic merchant',amountCents:12345,pending:false,currency:'USD',raw:{personal_finance_category:{primary:'GENERAL_MERCHANDISE',detailed:'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE',confidence_level:'HIGH'}}};
+  await db.query("INSERT INTO transactions(owner_id,item_id,id,data) VALUES('owner','item','remembered',$1)",[tx]);
+  await new Ledger(db).applyIntent({owner:'owner',messageId:'original-note',providerKey:'original-note',channel:'text',content:'That was a Christmas gift for my brother.',expectedVersion:0,intent:{type:'annotate_transaction',transactionId:'remembered',purpose:'spending'}});
+  await db.exec("UPDATE messages SET created_at=now()-interval '1 day' WHERE id='original-note'");
+  for(let n=0;n<25;n++)await db.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner',$1,$1,'text','inbound','Unrelated synthetic conversation')",['later-'+n]);
+  let packet;const owner=(await db.query('SELECT * FROM owners')).rows[0];
+  const plan=await planReply({db,owner,message:'What was that purchase for?',infer:async(_auth,request)=>{packet=JSON.parse(request.input[1].content);return {output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['That entry was {{transaction.remembered.amount}}.'],question_ids:[],intent_json:null})}]}]};}});
+  assert.equal(plan.reply,'That entry was $123.45.');assert.ok(packet.data.annotations.some(a=>a.explanation==='That was a Christmas gift for my brother.'));assert.ok(packet.data.history.every(h=>!h.content.includes('Christmas')));assert.equal(packet.data.facts.complete,false);
+ }finally{await db.close();}
+});

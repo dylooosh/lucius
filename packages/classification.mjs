@@ -1,6 +1,7 @@
 // Provider category is evidence, never permission to infer an ambiguous purpose.
 const everyday=new Set(['FOOD_AND_DRINK','GROCERIES','GENERAL_MERCHANDISE','GENERAL_SERVICES','ENTERTAINMENT','PERSONAL_CARE','MEDICAL','TRANSPORTATION','TRAVEL']);
-export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},accountTypes={}}={}){
+export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},accountTypes={},categoryOverrides={}}={}){
+ if(Object.hasOwn(categoryOverrides,tx.id))tx={...tx,category:categoryOverrides[tx.id]};
  if(tx.amountCents===0)return {...tx,kind:'zero_amount',classification:{source:'zero_amount',confirmed:false,needsReview:false}};
  const purpose=confirmedPurposes[tx.id];
  if(purpose){

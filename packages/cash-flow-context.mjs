@@ -10,8 +10,10 @@ export function cashFlowContext({accounts,balances,income,obligations,coverage,n
  const provenance=entry=>validTime(entry.confirmedAt)&&Date.parse(entry.confirmedAt)<=Date.parse(now)+60000&&typeof entry.sourceMessage==='string'&&!!entry.sourceMessage.trim();
  for(const account of accounts.filter(a=>a.coverage.type==='depository'&&a.coverage.subtype==='checking')){
   const result={accountId:account.id,label:account.label,certain:false,reason:null};
-  const balance=balances.find(b=>b.accountId===account.id);
-  if(!balance||balance.stale||account.coverage.providerPresent===false||balance.currency!=='USD'||!Number.isSafeInteger(balance.availableCents))result.reason='available_balance_unavailable';
+  const storedBalance=balances.find(b=>b.accountId===account.id);
+  const manual=storedBalance?.source==='owner_confirmed';
+  const balance=storedBalance?{...storedBalance,providerUpdatedAt:manual?storedBalance.asOf:storedBalance.providerUpdatedAt}:null;
+  if(!balance||(manual&&!provenance(balance))||balance.stale||account.coverage.providerPresent===false||balance.currency!=='USD'||!Number.isSafeInteger(balance.availableCents))result.reason='available_balance_unavailable';
   else if(!balance.snapshotId||!validTime(balance.providerUpdatedAt)||!validTime(balance.observedAt)||Date.parse(balance.providerUpdatedAt)>Date.parse(now)+60000||Date.parse(balance.providerUpdatedAt)>Date.parse(balance.observedAt)+60000||Date.parse(balance.observedAt)>Date.parse(now)+60000||Date.parse(now)-Date.parse(balance.providerUpdatedAt)>12*3600000||Date.parse(now)-Date.parse(balance.observedAt)>12*3600000)result.reason='balance_freshness_unconfirmed';
   else if(coverage?.confirmed!==true||!Array.isArray(coverage.accountIds)||!coverage.accountIds.includes(account.id)||!validDate(coverage.from)||!validDate(coverage.through)||coverage.from>localDate(balance.observedAt)||coverage.through<today||!provenance(coverage))result.reason='schedule_coverage_unconfirmed';
   else{
@@ -26,7 +28,7 @@ export function cashFlowContext({accounts,balances,income,obligations,coverage,n
     else{
      try{
      const calculated=forecast({balanceCents:balance.availableCents,balanceKnown:true,balanceDate:from,coverageConfirmed:true,income:scopedIncome,obligations:scopedObligations,through});
-     Object.assign(result,calculated,{from,through,balanceSnapshotId:balance.snapshotId,balanceObservedAt:balance.observedAt,balanceProviderUpdatedAt:balance.providerUpdatedAt,basis:'cached_available_balance',shortfall:calculated.certain&&calculated.lowestCents<0});
+     Object.assign(result,calculated,{from,through,balanceSnapshotId:balance.snapshotId,balanceObservedAt:balance.observedAt,balanceProviderUpdatedAt:manual?null:balance.providerUpdatedAt,basis:manual?'owner_confirmed_available_balance':'cached_available_balance',shortfall:calculated.certain&&calculated.lowestCents<0});
      }catch{result.reason='invalid_forecast_inputs';}
     }
    }
