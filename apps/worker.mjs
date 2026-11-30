@@ -1,3 +1,4 @@
+import{recoverWorkerConflict,workerFailureCode}from'../packages/worker-recovery.mjs';
 import{refreshCommittedTextReply}from'../packages/text-commit.mjs';
 import{queueCashFlowAlerts}from'../packages/cash-flow-alerts.mjs';
 import{advanceReminderGate}from'../packages/reminder-launch-gate.mjs';
@@ -18,6 +19,7 @@ const run=promisify(execFile),pool=new pg.Pool({user:'lucius',database:'lucius',
 const lock=await pool.connect();const locked=(await lock.query('SELECT pg_try_advisory_lock(719342) AS locked')).rows[0].locked;if(!locked){lock.release();await pool.end();process.exit(0);}
 const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/etc/lucius/credential.key'));
 const chat=config.chatId;
+let activeJob=null;
 try{
  const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
  if(config.launchCoordinator?.ownerApproved===true){
@@ -39,6 +41,7 @@ try{
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
+ activeJob=job;
  if(job){
  if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder','cash_flow_reconcile'].includes(job.kind))throw Error('unsupported_job');
  let message='Write the scheduled '+job.kind+' check-in.';
@@ -146,4 +149,9 @@ try{
   const {facts,transactions,context}=await buildFinancialContext({db,owner:currentOwner});
   return checkAlertTextDelivery(db,{row,owner:currentOwner,policy:currentConfig.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts)});
  }});if(!delivery.empty)console.log(JSON.stringify(delivery));
-}catch(e){console.log(JSON.stringify({held:true,error:e.code||'runtime_unavailable'}));process.exitCode=1;}finally{await lock.query('SELECT pg_advisory_unlock(719342)');lock.release();await pool.end();}
+}catch(e){
+ let failure={code:workerFailureCode(e),retryable:false};
+ try{failure=await recoverWorkerConflict(db,{job:activeJob,error:e});}catch{}
+ console.log(JSON.stringify({held:true,error:failure.code,retryable:failure.retryable}));
+ if(!failure.retryable)process.exitCode=1;
+}finally{await lock.query('SELECT pg_advisory_unlock(719342)');lock.release();await pool.end();}
