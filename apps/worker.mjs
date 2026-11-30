@@ -108,6 +108,7 @@ try{
  }};
  const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
   if(row.key==='setup:inactivity-delivery-check'){
+   if(alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return {allowed:false,reason:'quiet_hours'};
    const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
    if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
    const last=(await db.query("SELECT max(created_at) AS at FROM messages WHERE owner_id=$1 AND channel='text'",[row.owner_id])).rows[0].at;
@@ -115,6 +116,7 @@ try{
   }
   if(row.key.startsWith('daily:')||row.key.startsWith('month-end:')){
    if(row.key==='setup:inactivity-delivery-check'){
+   if(alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return {allowed:false,reason:'quiet_hours'};
    const probe=(await db.query("SELECT payload FROM jobs WHERE owner_id=$1 AND kind='delivery_probe' ORDER BY due_at DESC LIMIT 1",[row.owner_id])).rows[0];
    if(!probe||Date.now()>Date.parse(probe.payload.expiresAt))return {allowed:false,cancel:true,reason:'expired_inactivity_test'};
    const last=(await db.query("SELECT max(created_at) AS at FROM messages WHERE owner_id=$1 AND channel='text'",[row.owner_id])).rows[0].at;
