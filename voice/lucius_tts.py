@@ -9,7 +9,7 @@ def _load_voice():
  model=os.environ['VOICE_PIPER_MODEL'];voice=PiperVoice.load(model)
  if hasattr(voice,'session'):
   import onnxruntime
-  options=onnxruntime.SessionOptions();options.intra_op_num_threads=1;options.inter_op_num_threads=1
+  options=onnxruntime.SessionOptions();options.intra_op_num_threads=2;options.inter_op_num_threads=1
   options.add_session_config_entry('session.intra_op.allow_spinning','0')
   options.add_session_config_entry('session.inter_op.allow_spinning','0')
   voice.session=onnxruntime.InferenceSession(model,sess_options=options,providers=['CPUExecutionProvider'])

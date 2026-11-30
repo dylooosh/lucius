@@ -18,7 +18,7 @@ Call diagnostics retain numeric packet-loss, jitter and interruption counters on
 
 The dedicated Whisper service owns recognition. Voice requests disable temperature retries and token timestamps, use bounded short-utterance context, and never launch a competing CLI decoder. Uncertain recognition, including confidently repeated whole sentences, gets one repeat prompt; it does not silently become a financial answer. Confidence scores do not verify a date or amount. Structured income/obligation confirmation remains an onboarding gate.
 
-Piper keeps a small in-memory audio cache per call, runs one inference thread without idle spinning, and prepares the current GPT-generated opening before dialing. The caller leaves a final playback drain before hang-up. Temporary speech files are restricted to a private call directory and removed on normal cleanup. No owner voice recording is included in the repository.
+Piper keeps a small in-memory audio cache per call, uses two inference threads with idle spinning disabled, and prepares the current GPT-generated opening before dialing. The caller leaves a final playback drain before hang-up. Temporary speech files are restricted to a private call directory and removed on normal cleanup. No owner voice recording is included in the repository.
 
 Spoken presentation renders exact ledger cents as words, omits zero cents and uses natural date/percentage wording. Displayed text and stored financial facts retain their original values. Normal replies, greetings, transitions and goodbyes come from ChatGPT. A current explicit owner sign-off is required to hang up; silence and model end flags alone never authorize it. The controller has no routine wrap-up script or fixed call-duration cutoff.
 
