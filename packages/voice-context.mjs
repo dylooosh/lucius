@@ -8,7 +8,7 @@ export function focusVoiceContext(context,refs,{message,voiceSession}){
  const detailed=/\b(?:transactions?|purchases?|charges?|merchants?|refunds?|(?:un)?reconcil\w*|(?:un)?classif\w*|categor\w*|rule|change\w*|updat\w*|set|save|why|which|where|bought|spent|recent|unresolved|transfers?|paid|paycheck|income|yesterday|previous|history|if|would|should|could|afford|forecast|explain)\b|last (?:week|month)/i.test(text);
  const summary=voiceSession.phase==='conversation'&&direct&&topic&&!detailed&&(text.match(/\?/g)||[]).length<=1;
  if(social){
-  return {mode:'social',refs:{},context:{channel:'voice',voiceSession,channelCapabilities:context.channelCapabilities,committedChange:context.committedChange,history:(context.currentVoiceHistory||context.history).slice(-4)}};
+  return {mode:'social',refs:{},context:{ownerGuidelines:context.ownerGuidelines,conversationContext:context.conversationContext,channel:'voice',voiceSession,channelCapabilities:context.channelCapabilities,committedChange:context.committedChange,history:(context.currentVoiceHistory||context.history).slice(-4)}};
  }
  if(summary){
   const counts={};for(const event of context.events)counts[event.severity]=(counts[event.severity]||0)+1;

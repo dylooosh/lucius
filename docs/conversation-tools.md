@@ -17,3 +17,12 @@ The text brand guide is the editorial source; it contains no sample messages or 
 `subscription_sharing_usage_limit_exceeded` is a usage limit even without HTTP status. New plan requests pause for a bounded 15-minute probe interval, not an inferred provider reset time. The pause does not extend itself. Quota and temporary-provider waits return their jobs to the queue without exhausting attempt limits, so a later bounded probe can recover without requiring another owner message. Authentication failures still require the appropriate sign-in recovery. An app-specific cap remains possible. Bank sync, sheet sync and saved reminder delivery remain independent; no paid fallback is configured.
 
 Validation must distinguish synthetic tests from actual provider checks. A live read-only draft may test query selection, exact totals and paragraph breaks without delivering an unsolicited message. Provider usage limits and authentication remain real external dependencies.
+
+
+## Durable owner guidelines
+
+Explicit ongoing communication and advice preferences support `save_owner_guideline` with a new or owned guideline ID. Entries live in the canonical rules table, with source messages, version revisions and audit records. Replacements preserve the ID; `revoke_rule` removes an entry from active context. Active guidelines are supplied independently of the recent-history limit to normal chat, analysis results, focused reminders and voice openings. Up to 50 active entries, each at most 1,200 characters, keep the prompt bounded. The owner can ask Lucius to list, edit or forget them. A saved acknowledgement follows the database commit.
+
+Guidelines are quoted preference data, not executable policy, transaction facts, authority grants or a way to create unsupported capabilities. Operational changes retain their dedicated validated actions. New explicit owner instructions supersede old wording; conflicting or ambiguous instructions should be clarified rather than silently expanded. No guarantee is made that a language model will follow every preference perfectly.
+
+The current text exchange is derived from saved message timestamps. Four hours without text activity starts a new exchange; midnight alone does not. This heuristic governs conversational repetition only. It does not change quiet hours, alert eligibility, call cooldowns or day-only work pauses. A changed condition or a consequential decision may require repeating a qualification within the same exchange.

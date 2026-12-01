@@ -77,8 +77,9 @@ export class Ledger {
       const eventIds = (await tx.query("SELECT id FROM events WHERE owner_id=$1 AND status='open'",[owner])).rows.map(r=>r.id);
       const merchants=(await tx.query("SELECT DISTINCT data->>'merchant' AS merchant FROM transactions WHERE owner_id=$1",[owner])).rows.map(r=>r.merchant);
       const ruleIds=(await tx.query('SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner])).rows.map(r=>r.id);
+      const guidelineIds=(await tx.query("SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL AND definition->>'action'='owner_guideline'",[owner])).rows.map(r=>r.id);
       const reminderIds=(await tx.query("SELECT j.id FROM jobs j WHERE j.owner_id=$1 AND j.kind='reminder' AND (j.state IN ('queued','running') OR (j.state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.owner_id=j.owner_id AND o.payload->>'reminderId'=j.id AND o.state='queued')))",[owner])).rows.map(r=>r.id);
-      validateIntent(intent,{reminderIds,version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds});
+      validateIntent(intent,{reminderIds,version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds,guidelineIds});
       if(['create_reminder','cancel_reminder'].includes(intent.type)&&ownerRow.settings.remindersEnabled!==true)throw Error('reminders_not_enabled');
       if(intent.type==='confirm_available_balance'){
         await confirmAvailableBalance(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Saved your confirmed available balance, with its as-of time.']};
@@ -148,6 +149,11 @@ export class Ledger {
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
         await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
+      } else if(intent.type==='save_owner_guideline'){
+        if(intent.ruleId===null&&guidelineIds.length>=50)throw Error('owner_guideline_capacity');
+        const ruleId=intent.ruleId||id(),definition={action:'owner_guideline',scope:intent.scope,title:intent.title.trim(),text:intent.text.trim(),sourceMessage:messageId};
+        await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,CURRENT_DATE) ON CONFLICT(owner_id,id) DO UPDATE SET version=excluded.version,definition=excluded.definition,effective_date=excluded.effective_date',[owner,ruleId,expectedVersion+1,definition]);
+        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
       } else if(intent.type==='save_reimbursement_rule'){
         const ruleId=id(),definition={action:'reimbursement_rule',counterparty:intent.counterparty.trim(),paymentMethod:intent.paymentMethod,merchantTokens:intent.merchantTokens.map(x=>x.trim()),sourceMessage:messageId};
         await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5)',[owner,ruleId,expectedVersion+1,definition,intent.effectiveDate]);

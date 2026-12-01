@@ -1,3 +1,4 @@
+import{validateOwnerGuideline}from'./owner-guidelines.mjs';
 import{validateCategory}from'./transaction-categories.mjs';
 import{validateReimbursementRule}from'./reimbursement-rules.mjs';
 import{validateSchedule}from'./cash-flow-schedules.mjs';
@@ -27,6 +28,7 @@ export function validateIntent(intent, context) {
     propose_budget: ['type','budgetCents','effectiveDate'],
     save_routine_rule: ['type','merchant','effectiveDate'],
     save_reimbursement_rule:['type','counterparty','paymentMethod','merchantTokens','effectiveDate','confirmed'],
+    save_owner_guideline:['type','ruleId','scope','title','text','confirmed'],
     revoke_rule: ['type','ruleId'],
     confirm_available_balance:['type','accountId','availableCents','asOf','confirmed'],
     confirm_cash_flow_basis:['type','accountId','entries','balanceSnapshotId','includedInBalance','confirmed'],
@@ -40,6 +42,7 @@ export function validateIntent(intent, context) {
   const keys=Object.hasOwn(allowed,intent.type)?allowed[intent.type]:null;
   if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
+  if(intent.type==='save_owner_guideline')validateOwnerGuideline(intent,context);
   if(intent.type==='save_reimbursement_rule'){
     validateReimbursementRule(intent);monthWindow(intent.effectiveDate);
     if(intent.confirmed!==true||!context.merchants.some(m=>m?.toLowerCase().includes(intent.counterparty.toLowerCase())))throw Error('unconfirmed_reimbursement_rule');
