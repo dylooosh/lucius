@@ -39,7 +39,7 @@ To test a restore:
 
 1. On the owner machine, run `node scripts/backup-crypto.mjs decrypt export.sealed restore.tar recovery-key.pem` in a private directory.
 2. Extract `database.dump` and `credentials.tar`. Treat both as secrets.
-3. Restore `database.dump` with `pg_restore --exit-on-error --no-owner` into an isolated temporary database. Never point a running worker at the restored copy during a test.
+3. Create an isolated temporary database using the existing `lucius_owner` no-login role. As the local PostgreSQL administrator, restore `database.dump` with `pg_restore --exit-on-error --no-owner --no-privileges --role=lucius_owner`, then run the root-only `scripts/migrate-operator.py --database lucius_restore_audit` for that database. This reapplies reviewed migrations and runtime grants without giving table ownership back to the app. Never point a running worker at the restored copy during a test.
 4. Compare ledger, message and outbox counts and migration state. No provider calls or new Plaid Items are needed.
 5. Drop the temporary database and remove decrypted temporary files. Keep the encrypted export and private key in owner-controlled storage.
 
@@ -171,7 +171,7 @@ For the Linq CLI, use `npm ci --ignore-scripts --omit=dev` with the lockfiles in
 
 Build speech dependencies as an unprivileged build user. Public voice runtime files belong under `/opt/lucius-voice-build`, with root-controlled parents, rather than an application-writable parent. `secure-voice-runtime.py` migrates an existing deployment and retains an unprivileged compatibility link; privileged maintenance must use the canonical path. `isolate-stt.py` installs only the verified public Whisper binary, libraries and model under `/opt/lucius-stt`. The recognizer runs as separate `lucius-stt`, cannot read application credentials, and has loopback-only network access. The recognizer client refuses redirects and environment proxies. The SIP/Piper process still shares the finance runtime UID; further separation would require a reviewed IPC service and is an acknowledged containment limitation.
 
-Apply the PJSIP backports documented in `voice/pjproject-security.json`. Offline native tests do not prove phone behavior. SIP remains TLS-only with verified server certificates, mandatory SRTP and secure signaling required. Keep the original voice artifacts and inference settings; never substitute an unapproved voice as a security fix.
+Use the official PJSIP 2.18 security release pinned in `voice/pjproject-security.json`. It replaces the earlier limited 2.17 backport bundle and includes all 49 vendor fixes in that release. Offline native tests do not prove phone behavior. SIP remains TLS-only with verified server certificates, mandatory SRTP and secure signaling required. Keep the original voice artifacts and inference settings; never substitute an unapproved voice as a security fix.
 
 Speech scratch cleanup honors a renewable session lock, including long active calls. Crash leftovers expire after an hour; explicitly consented assistant-only diagnostic clips expire after 48 hours and stay disabled in normal calls. No microphone recording belongs in backups or source.
 

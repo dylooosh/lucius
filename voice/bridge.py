@@ -8,7 +8,7 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     config = json.loads(sys.stdin.readline())
     root = '/opt/lucius-voice-build'
     from lucius_models import piper_model_path
-    pj = root + '/build/pjproject-2.17'
+    pj = root + '/build/pjproject-2.18'
     env = os.environ.copy()
     trace=config.get('assistantSpeechTrace')
     if trace:

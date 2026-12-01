@@ -1,13 +1,16 @@
 {
-  "baseTag": "2.17",
-  "baseCommit": "6852b24c0d07219a06130ae982320942241eee49",
-  "upstreamCommits": [
-    "37439e55da4c3b278b91e0bfb23c74c4e16b6cf3",
-    "70fe30d2f3be91d4777b410f663d1fb17bb0bd52",
-    "ec0608e654b8580d1ca039da8e5d3b8625e0622b",
-    "f3bebd62031e74adacbfe6e87b36270c7ec98fa6",
-    "f469bd5aea152a3b6f2632847672e7ce201325cc"
+  "release": "2.18",
+  "sourceCommit": "bd4a7189d83d94237b6f42f3b8274664dbe6ff94",
+  "officialReleaseUrl": "https://github.com/pjsip/pjproject/releases/tag/2.18",
+  "publishedAt": "2026-11-25T04:23:05Z",
+  "securityIssuesFixedByRelease": 49,
+  "localVendorPatches": [],
+  "configure": [
+    "--enable-shared",
+    "--with-ssl",
+    "--disable-video",
+    "--disable-g7221-codec",
+    "CFLAGS=-fPIC -O2"
   ],
-  "sha256": "4e6e42a49b3050cfe50c82ecbf0465b41a6f9414a29ee7671202458f33c1ab1b",
-  "notes": "Security backports only. SDP duplicate-format fix adapted to 2.17 with vendor regression tests; unrelated later test additions omitted."
+  "notes": "Official stable security release. Ringback application adaptations remain in the separate ringback.patch. Build as an unprivileged user, install root-owned artifacts, and verify the actual media callbacks without a phone call."
 }
