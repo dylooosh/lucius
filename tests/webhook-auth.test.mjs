@@ -34,3 +34,19 @@ test('The real HTTP receiver rejects forged/replayed-timestamp requests and pres
   const bad=Buffer.from('{');assert.equal((await fetch(url,{method:'POST',headers:headers(bad),body:bad})).status,400);
  }finally{server?.closeAllConnections();if(server)await new Promise(resolve=>server.close(resolve));await db.close();}
 });
+
+test('An authenticated request uses current call capabilities after a maintenance change, and configuration failures fail closed',async()=>{
+ const db=new PGlite();let server;
+ try{
+  for(const file of ['001_core.sql','003_delivery_status.sql'])await db.exec(await readFile(new URL('../migrations/'+file,import.meta.url),'utf8'));
+  await db.query("INSERT INTO owners(id) VALUES('owner')");
+  let enabled=false,unavailable=false,loads=0;
+  const config=async()=>{loads++;if(unavailable)throw Error('configuration_unavailable');return {chatId:'fixture-chat',phone:'+15555550123',ownerRequestedCalls:enabled};};
+  server=createMessageReceiver({db,config,signingState:async()=>state});server.listen(0,'127.0.0.1');await once(server,'listening');const url='http://127.0.0.1:'+server.address().port+'/linq';
+  const send=async id=>{const body=Buffer.from(JSON.stringify({event_type:'message.received',event_id:'event-'+id,data:{id,chat_id:'fixture-chat',sender_handle:{handle:'+15555550123',is_me:false},parts:[{type:'text',value:'Call me'}],sent_at:new Date().toISOString()}}));return (await fetch(url,{method:'POST',headers:headers(body),body})).status;};
+  assert.equal((await fetch(url,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,401);assert.equal(loads,0);
+  assert.equal(await send('held-fixture'),204);enabled=true;assert.equal(await send('enabled-fixture'),204);enabled=false;assert.equal(await send('held-again-fixture'),204);
+  const jobs=(await db.query("SELECT kind,payload->>'messageId' AS message_id FROM jobs ORDER BY kind")).rows;assert.equal(jobs.filter(j=>j.kind==='requested_call').length,1);assert.equal(jobs.filter(j=>j.kind==='inbound_text').length,2);
+  unavailable=true;assert.equal(await send('unavailable-fixture'),503);assert.equal((await db.query('SELECT count(*) FROM messages')).rows[0].count,3);
+ }finally{server?.closeAllConnections();if(server)await new Promise(resolve=>server.close(resolve));await db.close();}
+});

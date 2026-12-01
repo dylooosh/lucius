@@ -21,7 +21,8 @@ export function createMessageReceiver({db,config,signingState}){
    const body=Buffer.concat(chunks),state=await signingState();
    if(!verifyForwardedWebhook({body,headers:req.headers,state})){res.writeHead(401);res.end();return;}
    let event;try{event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{res.writeHead(400);res.end();return;}
-   await ingestLinqEvent(db,event,config);res.writeHead(204);res.end();
+   const currentConfig=typeof config==='function'?await config():config;
+   await ingestLinqEvent(db,event,currentConfig);res.writeHead(204);res.end();
   }catch{if(!res.headersSent){res.writeHead(503);res.end();}else res.destroy();}
  });
  server.maxConnections=32;server.maxRequestsPerSocket=100;

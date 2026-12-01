@@ -1,8 +1,9 @@
 import{readFile}from'node:fs/promises';import pg from'pg';
 import{PgDatabase}from'../packages/ledger.mjs';import{runtimeConfig}from'../packages/runtime-config.mjs';import{EncryptedCredentialStore}from'../packages/credential-store.mjs';import{createMessageReceiver}from'../packages/message-ingress.mjs';
-const config=await runtimeConfig(),pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:2}),db=new PgDatabase(pool);
+await runtimeConfig();
+const pool=new pg.Pool({user:'lucius',database:'lucius',host:'/var/run/postgresql',max:2}),db=new PgDatabase(pool);
 const auth=new EncryptedCredentialStore('/var/lib/lucius/relay-auth',await readFile('/etc/lucius/credential.key'));
-const server=createMessageReceiver({db,config,signingState:()=>auth.withLock(()=>auth.read())});
+const server=createMessageReceiver({db,config:runtimeConfig,signingState:()=>auth.withLock(()=>auth.read())});
 server.listen(4320,'127.0.0.1');
 server.on('error',()=>{console.error(JSON.stringify({messageReceiverUnavailable:true}));process.exitCode=1;});
 process.on('SIGTERM',()=>{server.close(()=>pool.end());setTimeout(()=>process.exit(0),5000).unref();});
