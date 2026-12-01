@@ -1,0 +1,7 @@
+import test from'node:test';import assert from'node:assert/strict';import{matchReimbursementRules}from'../packages/reimbursement-rules.mjs';import{classifyTransaction}from'../packages/classification.mjs';
+test('Only posted incoming credits matching the owner-approved counterparty and merchant-note scope are reimbursements; explicit exceptions and revocation win',()=>{
+ const rule={id:'r',effective_date:'2026-11-01',definition:{action:'reimbursement_rule',paymentMethod:'zelle',counterparty:'Sample Person',merchantTokens:['Example Market','Exampel Market']}};
+ const base={amountCents:-5000,date:'2026-11-10',pending:false,merchant:'ZELLE FROM SAMPLE PERSON ON 11/10 Exampel Market'};
+ const rows=[{...base,id:'match'},{...base,id:'debit',amountCents:5000},{...base,id:'pending',pending:true},{...base,id:'other-person',merchant:'ZELLE FROM OTHER PERSON Example Market'},{...base,id:'other-note',merchant:'ZELLE FROM SAMPLE PERSON gift'},{...base,id:'old',date:'2026-10-10'}];
+ const matchedReimbursements=matchReimbursementRules(rows,[rule]);assert.deepEqual(Object.keys(matchedReimbursements),['match']);assert.equal(classifyTransaction(rows[0],{matchedReimbursements}).kind,'refund');assert.equal(classifyTransaction(rows[0],{matchedReimbursements,confirmedPurposes:{match:'internal_transfer'}}).kind,'internal_transfer');assert.deepEqual(matchReimbursementRules(rows,[{...rule,revoked_at:new Date()}]),{});
+});

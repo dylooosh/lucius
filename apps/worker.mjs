@@ -1,3 +1,4 @@
+import{guardReportVersion}from'../packages/report-delivery.mjs';
 import{recoverWorkerConflict,workerFailureCode}from'../packages/worker-recovery.mjs';
 import{refreshCommittedTextReply}from'../packages/text-commit.mjs';
 import{queueCashFlowAlerts}from'../packages/cash-flow-alerts.mjs';
@@ -42,11 +43,11 @@ try{
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports,regularSchedule:owner.settings.reportSchedule||{}});
- const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
+ const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','requested_update','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  activeJob=job;
  if(job){
- if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder','cash_flow_reconcile'].includes(job.kind))throw Error('unsupported_job');
- let message=job.kind==='daily'?'Give the owner their daily spending update naturally in the existing text conversation.':'Give the owner their '+job.kind+' financial review.';
+ if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder','cash_flow_reconcile','requested_update'].includes(job.kind))throw Error('unsupported_job');
+ let message=job.kind==='requested_update'?'Generate a fresh spending update for the supplied report date. The previous draft became obsolete after ledger changes. If part of it was delivered, acknowledge that figures changed without repeating stale claims.':job.kind==='daily'?'Give the owner their daily spending update naturally in the existing text conversation.':'Give the owner their '+job.kind+' financial review.';
  if(job.kind==='cash_flow_reconcile'){
   const currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0],risk=await buildFinancialContext({db,owner:currentOwner});
   const result=await queueCashFlowAlerts({db,owner:currentOwner,forecasts:risk.context.cashFlow.accounts,policy:config.alertPolicy,sourceFresh:alertSourceFresh(risk.facts)});
@@ -88,7 +89,7 @@ try{
   catch{await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'plaid','error',now(),'pre_report_sync_incomplete') ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class='pre_report_sync_incomplete'",[owner.id]);}
  }
  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
- const reportDate=job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):job.kind==='month-end-correction'?job.payload.date:undefined;
+ const reportDate=job.kind==='requested_update'?job.payload.date:job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):job.kind==='month-end-correction'?job.payload.date:undefined;
  if(job.kind==='month-end-correction'){
   const previous=(await db.query('SELECT facts,version FROM finance_snapshots WHERE owner_id=$1 AND period_key=$2 ORDER BY version DESC LIMIT 1',[owner.id,job.payload.periodKey])).rows[0];
   if(previous){
@@ -103,10 +104,10 @@ try{
   }
  }
  if(message){
- const {reply,bubbles,questionIds,intent,facts}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
- if(job.kind==='inbound_text'){
- const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent});
- if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent?.type)){
+ const {reply,bubbles,questionIds,intent,facts,reportContext,analysisRequest}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind==='requested_update'?job.payload.phase||'daily':job.kind,requestedUpdate:job.kind==='requested_update'&&job.payload.ownerRequested===true,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
+ if(['inbound_text','requested_update'].includes(job.kind)){
+ const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent,reportContext,analysisRequest});
+ if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis','save_reimbursement_rule'].includes(intent?.type)){
   try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});}
   catch{console.log(JSON.stringify({committedTextReceiptPreserved:true}));}
  }
@@ -126,6 +127,9 @@ try{
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
  const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%','operational:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  if(row.payload.reportContext?.phase==='daily'&&!row.payload.reportContext.ownerRequested&&row.payload.reportContext.date!==localDate(new Date()))return{allowed:false,cancel:true,reason:'expired_daily'};
+  const reportGuard=await guardReportVersion(db,row);if(!reportGuard.allowed)return reportGuard;
+  if(row.payload.reportContext&&!row.payload.reportContext.ownerRequested&&alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return{allowed:false,reason:'quiet_hours'};
   if(row.payload.operational){
    const quiet=alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy);
    return {allowed:!quiet.quiet,reason:quiet.quiet?'quiet_hours':null};

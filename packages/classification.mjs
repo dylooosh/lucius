@@ -1,6 +1,6 @@
 // Provider category is evidence, never permission to infer an ambiguous purpose.
 const everyday=new Set(['FOOD_AND_DRINK','GROCERIES','GENERAL_MERCHANDISE','GENERAL_SERVICES','ENTERTAINMENT','PERSONAL_CARE','MEDICAL','TRANSPORTATION','TRAVEL']);
-export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},matchedRefunds={},accountTypes={},categoryOverrides={}}={}){
+export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},matchedRefunds={},matchedReimbursements={},accountTypes={},categoryOverrides={}}={}){
  if(Object.hasOwn(categoryOverrides,tx.id))tx={...tx,category:categoryOverrides[tx.id]};
  if(tx.amountCents===0)return {...tx,kind:'zero_amount',classification:{source:'zero_amount',confirmed:false,needsReview:false}};
  const purpose=Object.hasOwn(confirmedPurposes,tx.id)?confirmedPurposes[tx.id]:null;
@@ -14,6 +14,7 @@ export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},
   return {...tx,kind:matched,classification:{source:'unique_owned_account_pair',confirmed:false,needsReview:false}};
  }
  if(Object.hasOwn(matchedRefunds,tx.id)&&tx.amountCents<0)return {...tx,kind:'refund',classification:{source:'unique_purchase_credit_pair',purchaseId:matchedRefunds[tx.id],confirmed:false,needsReview:false}};
+ if(Object.hasOwn(matchedReimbursements,tx.id)&&tx.amountCents<0)return {...tx,kind:'refund',classification:{source:'owner_reimbursement_rule',ruleId:matchedReimbursements[tx.id],confirmed:false,needsReview:false}};
  const category=tx.raw?.personal_finance_category;
  const primary=category?.primary,detail=category?.detailed||'';
  const confident=['HIGH','VERY_HIGH'].includes(category?.confidence_level);

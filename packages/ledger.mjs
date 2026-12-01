@@ -148,6 +148,10 @@ export class Ledger {
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
         await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
+      } else if(intent.type==='save_reimbursement_rule'){
+        const ruleId=id(),definition={action:'reimbursement_rule',counterparty:intent.counterparty.trim(),paymentMethod:intent.paymentMethod,merchantTokens:intent.merchantTokens.map(x=>x.trim()),sourceMessage:messageId};
+        await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5)',[owner,ruleId,expectedVersion+1,definition,intent.effectiveDate]);
+        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
       } else if(intent.type==='save_routine_rule'){
         const ruleId=id(),definition={merchant:intent.merchant,action:'suppress_routine_questions',criticalEventsUnaffected:true,sourceMessage:messageId};
         await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5)',[owner,ruleId,expectedVersion+1,definition,intent.effectiveDate]);

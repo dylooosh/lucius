@@ -1,3 +1,4 @@
+import{matchReimbursementRules}from'./reimbursement-rules.mjs';
 import{createHash,randomUUID}from'node:crypto';
 import{classifyTransaction,matchMerchantRefunds}from'./classification.mjs';
 import{matchOwnedTransfers}from'./transfers.mjs';
@@ -22,14 +23,16 @@ export async function sheetLedgerSnapshot(db,owner,{now=new Date().toISOString()
  const accounts=(await db.query('SELECT id,item_id,label,coverage FROM accounts WHERE owner_id=$1',[owner.id])).rows;
  const bank=(await db.query('SELECT id,revision,data FROM transactions WHERE owner_id=$1',[owner.id])).rows;
  const annotations=(await db.query('SELECT DISTINCT ON(a.transaction_id) a.transaction_id,a.purpose,a.version,m.content FROM transaction_annotations a LEFT JOIN messages m ON m.owner_id=a.owner_id AND m.id=a.source_message WHERE a.owner_id=$1 ORDER BY a.transaction_id,a.version DESC',[owner.id])).rows;
- const rules=(await db.query('SELECT definition FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner.id])).rows.map(x=>x.definition);
+ const rules=(await db.query('SELECT id,definition,effective_date,revoked_at FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner.id])).rows;
+ const definitions=rules.map(x=>x.definition);
  const purposes=Object.fromEntries(annotations.map(a=>[a.transaction_id,a.purpose]));
- const categories=Object.fromEntries(rules.filter(r=>r.action==='transaction_category_override').map(r=>[r.transactionId,r.category]));
- const notes=Object.fromEntries(rules.filter(r=>r.action==='transaction_note_override').map(r=>[r.transactionId,r.note]));
+ const categories=Object.fromEntries(definitions.filter(r=>r.action==='transaction_category_override').map(r=>[r.transactionId,r.category]));
+ const notes=Object.fromEntries(definitions.filter(r=>r.action==='transaction_note_override').map(r=>[r.transactionId,r.note]));
  const raw=bank.map(t=>t.data),types=Object.fromEntries(accounts.map(a=>[a.id,a.coverage.type]));
  const matchedPurposes=matchOwnedTransfers(raw,accounts,{excludedIds:Object.keys(purposes)});
  const matchedRefunds=matchMerchantRefunds(raw,{refundPolicy:owner.settings.refundPolicy,confirmedPurposes:purposes,accountTypes:types});
- const classified=raw.map(t=>classifyTransaction(t,{confirmedPurposes:purposes,matchedPurposes,matchedRefunds,accountTypes:types,categoryOverrides:categories}));
+ const matchedReimbursements=matchReimbursementRules(raw,rules);
+ const classified=raw.map(t=>classifyTransaction(t,{confirmedPurposes:purposes,matchedPurposes,matchedRefunds,matchedReimbursements,accountTypes:types,categoryOverrides:categories}));
  const budget=await budgetForDate(db,owner,date),facts=snapshot({transactions:classified,budgetCents:budget.amountCents,date,coverage:[],watermark:now});
  const balances=(await db.query("SELECT DISTINCT ON(data->>'accountId') data FROM balance_snapshots WHERE owner_id=$1 ORDER BY data->>'accountId',(data->>'observedAt')::timestamptz DESC",[owner.id])).rows.map(x=>x.data);
  const liabilities=(await db.query('SELECT DISTINCT ON(account_id) data FROM liability_snapshots WHERE owner_id=$1 ORDER BY account_id,observed_at DESC',[owner.id])).rows.map(x=>x.data);

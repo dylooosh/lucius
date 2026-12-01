@@ -47,7 +47,7 @@ export function renderReply(template,refs,{intent=null,allowConversationQuestion
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(hasForbiddenFinancialAction(template))throw Error('unsupported_financial_action_claim');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
- const permitted={confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],annotate_transactions:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
+ const permitted={confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],annotate_transactions:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_reimbursement_rule:['saved','recorded'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
  const claims=permitted.reduce((value,verb)=>value.replace(new RegExp('\\b'+verb+'\\b','gi'),''),template);
  if(hasUncommittedCompletion(claims))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
@@ -70,6 +70,7 @@ export function committedAcknowledgement(intent,{channel='text'}={}){
   acknowledge_events:'Got it.',
   propose_budget:'Saved a budget proposal. It requires private confirmation before it takes effect.',
   save_routine_rule:'Saved the routine-question rule. Critical alerts are unaffected.',
+  save_reimbursement_rule:'Saved that reimbursement pattern.',
   revoke_rule:'Revoked the rule.',
   stop_calls:'Calls are off.',
  }[intent.type]||'Saved.';

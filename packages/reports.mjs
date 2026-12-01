@@ -77,7 +77,7 @@ export async function persistReport(db, {owner,key,facts,bubbles,now,currentDate
     if(previous)bubbles=['Correction to the '+facts.window.start.slice(0,7)+' review.',...bubbles];
     const snapshotId=randomUUID();
     await tx.query('INSERT INTO finance_snapshots(owner_id,id,period_key,version,facts,created_at) VALUES($1,$2,$3,$4,$5,$6)',[owner,snapshotId,key,version,facts,now]);
-    await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4)",[owner,randomUUID(),deliveryKey,{snapshotId,bubbles}]);
+    await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4)",[owner,randomUUID(),deliveryKey,{snapshotId,bubbles,...(expectedVersion!==undefined?{ledgerVersion:expectedVersion,reportContext:{date:facts.date,phase:key.startsWith('daily:')?'daily':'month-end',ownerRequested:false}}:{})}]);
     return {saved:true,snapshotId,version};
   });
 }

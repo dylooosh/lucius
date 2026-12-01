@@ -1,4 +1,5 @@
 import{validateCategory}from'./transaction-categories.mjs';
+import{validateReimbursementRule}from'./reimbursement-rules.mjs';
 import{validateSchedule}from'./cash-flow-schedules.mjs';
 import{validateReminder}from'./reminders.mjs';
 import { localDate,monthWindow,strictInstant } from './finance.mjs';
@@ -25,6 +26,7 @@ export function validateIntent(intent, context) {
     acknowledge_events:['type','eventIds'],
     propose_budget: ['type','budgetCents','effectiveDate'],
     save_routine_rule: ['type','merchant','effectiveDate'],
+    save_reimbursement_rule:['type','counterparty','paymentMethod','merchantTokens','effectiveDate','confirmed'],
     revoke_rule: ['type','ruleId'],
     confirm_available_balance:['type','accountId','availableCents','asOf','confirmed'],
     confirm_cash_flow_basis:['type','accountId','entries','balanceSnapshotId','includedInBalance','confirmed'],
@@ -38,6 +40,10 @@ export function validateIntent(intent, context) {
   const keys=Object.hasOwn(allowed,intent.type)?allowed[intent.type]:null;
   if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
+  if(intent.type==='save_reimbursement_rule'){
+    validateReimbursementRule(intent);monthWindow(intent.effectiveDate);
+    if(intent.confirmed!==true||!context.merchants.some(m=>m?.toLowerCase().includes(intent.counterparty.toLowerCase())))throw Error('unconfirmed_reimbursement_rule');
+  }
   if(intent.type==='annotate_transactions'){
     if(!Array.isArray(intent.entries)||!intent.entries.length||intent.entries.length>20||new Set(intent.entries.map(e=>e?.transactionId)).size!==intent.entries.length)throw Error('invalid_transactions');
     for(const entry of intent.entries){

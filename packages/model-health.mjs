@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto';
 export function inferenceFailureCode(error){
- if(error?.status===429||['rate_limit_exceeded','insufficient_quota','usage_limit_reached'].includes(error?.providerCode))return 'model_rate_limited';
+ if(error?.status===429||['rate_limit_exceeded','insufficient_quota','usage_limit_reached','subscription_sharing_usage_limit_exceeded'].includes(error?.providerCode)||error?.code==='inference_cooldown')return 'model_rate_limited';
  if([401,403].includes(error?.status)||['sign_in_required','reauthentication_required','inference_scope_missing','identity_mismatch','invalid_rotation','oauth_http_400','oauth_http_401','oauth_http_403'].includes(error?.code))return 'model_auth_unavailable';
  return 'model_unavailable';
 }
-const notices={model_rate_limited:'ChatGPT is limiting my requests right now, so replies that need it are waiting in the queue. I haven’t switched to a paid service.',model_auth_unavailable:'My ChatGPT sign-in needs attention. Replies that need it are paused; your pending questions are still saved.',model_unavailable:'I’m having trouble reaching ChatGPT. Replies that need it are waiting in the queue. Bank syncing and saved reminders run separately.'};
+const notices={model_rate_limited:'A ChatGPT usage limit is holding up my replies. This connection uses your shared Codex / ChatGPT work allowance; it does not have a separate free allowance. You can check the app and plan limits at https://chatgpt.com/settings/usage. I haven’t switched to a paid service.',model_auth_unavailable:'My ChatGPT sign-in needs attention. Replies that need it are paused; your pending questions are still saved.',model_unavailable:'I’m having trouble reaching ChatGPT. Replies that need it are waiting in the queue. Bank syncing and saved reminders run separately.'};
 export async function recordInferenceResult(db,{owner,error=null,notify=false,now=new Date().toISOString()}){
  return db.transaction(async tx=>{
   await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
@@ -28,7 +28,12 @@ export async function recordInferenceResult(db,{owner,error=null,notify=false,no
   }
   await tx.query("UPDATE provider_incidents SET first_failed_at=$2,last_failed_at=$3,last_success_at=$4,failure_count=$5,error_class=$6,notice_key=$7 WHERE owner_id=$1 AND provider='chatgpt'",[owner,error?first:null,error?now:previous.last_failed_at,error?previous.last_success_at:now,count,code,error?noticeKey:null]);
   await tx.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'chatgpt',$2,$3,$4) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,error_class=excluded.error_class",[owner,error?(meaningful?'error':'degraded'):'healthy',now,code]);
-  if(!error)await tx.query("UPDATE jobs SET state='queued',attempts=0,due_at=$2,lease_until=NULL,lease_token=NULL WHERE owner_id=$1 AND state='held' AND kind IN ('inbound_text','daily','month-end','month-end-correction','event_text') AND payload->'workerFailure'->>'code' IN ('model_rate_limited','model_auth_unavailable','provider_unavailable','model_unavailable')",[owner,now]);
+  if(!error)await tx.query("UPDATE jobs SET state='queued',attempts=0,due_at=$2,lease_until=NULL,lease_token=NULL WHERE owner_id=$1 AND state='held' AND kind IN ('inbound_text','requested_update','daily','month-end','month-end-correction','event_text') AND payload->'workerFailure'->>'code' IN ('model_rate_limited','model_auth_unavailable','provider_unavailable','model_unavailable')",[owner,now]);
   return{status:error?(meaningful?'error':'degraded'):'healthy',noticeQueued:notifyFailure||notifyRecovery};
  });
+}
+
+export async function checkModelCooldown(db,owner,{now=Date.now()}={}){
+ const incident=(await db.query("SELECT error_class,last_failed_at FROM provider_incidents WHERE owner_id=$1 AND provider='chatgpt'",[owner])).rows[0];
+ if(incident?.error_class==='model_rate_limited'&&now-Date.parse(incident.last_failed_at)<15*60000)throw Object.assign(Error('inference_cooldown'),{code:'inference_cooldown'});
 }
