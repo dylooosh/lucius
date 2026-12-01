@@ -1,3 +1,4 @@
+import{generateReminderWording}from'../packages/reminder-wording.mjs';
 import{guardReportVersion}from'../packages/report-delivery.mjs';
 import{recoverWorkerConflict,workerFailureCode}from'../packages/worker-recovery.mjs';
 import{refreshCommittedTextReply}from'../packages/text-commit.mjs';
@@ -60,7 +61,7 @@ try{
  }
 
  if(job.kind==='reminder'&&config.remindersEnabled!==true&&!config.reminderAcceptanceIds?.includes(job.id)){await db.query("UPDATE jobs SET state='held' WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner.id,job.id,job.lease_token]);message=null;}
- else if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy});message=null;}
+ else if(job.kind==='reminder'){await queueReminderDelivery(db,{owner:owner.id,job,policy:config.alertPolicy,render:reminder=>generateReminderWording({db,owner:owner.id,auth,reminder})});message=null;}
  if(job.kind==='event_text'){await handleAlertText({db,ledger,owner,job,auth,config});message=null;}
  if(job.kind==='delivery_probe'){
   await run('/usr/local/bin/node',['/opt/lucius/scripts/ingest-messages.mjs'],{timeout:60000,maxBuffer:65536});

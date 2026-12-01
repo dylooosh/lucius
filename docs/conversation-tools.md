@@ -26,3 +26,10 @@ Explicit ongoing communication and advice preferences support `save_owner_guidel
 Guidelines are quoted preference data, not executable policy, transaction facts, authority grants or a way to create unsupported capabilities. Operational changes retain their dedicated validated actions. New explicit owner instructions supersede old wording; conflicting or ambiguous instructions should be clarified rather than silently expanded. No guarantee is made that a language model will follow every preference perfectly.
 
 The current text exchange is derived from saved message timestamps. Four hours without text activity starts a new exchange; midnight alone does not. This heuristic governs conversational repetition only. It does not change quiet hours, alert eligibility, call cooldowns or day-only work pauses. A changed condition or a consequential decision may require repeating a qualification within the same exchange.
+
+
+## Reminder delivery wording
+
+At delivery time the worker requests a short natural message from ChatGPT using only the saved task, active owner guidelines and three recent outbound texts. It does not load financial ledgers into this wording request or offer mutation tools. It preserves concrete details and does not add a calendar-style prefix, invented deadlines, completed-action claims or promised follow-ups. Numeric details and explicit test labels are checked before accepting the wording. Cancellation, lease ownership and quiet hours are rechecked after generation, before committing the outbox row.
+
+If inference is unavailable or wording validation fails, the worker delivers the saved task itself without an added template or prefix. Model availability never becomes a requirement for a previously saved reminder to arrive. Delivered and cancelled reminders remain available for audit but are excluded from the active model reminder list.
