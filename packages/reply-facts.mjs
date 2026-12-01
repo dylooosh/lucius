@@ -43,14 +43,15 @@ export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  }
  return refs;
 }
-export function renderReply(template,refs,{intent=null,allowConversationQuestions=false,committedType=null}={}){
+export function renderReply(template,refs,{intent=null,allowConversationQuestions=false,committedType=null,allowSavedReminderPromise=false}={}){
  if(typeof template!=='string'||!template.trim()||template.length>5000)throw Error('invalid_reply');
  if(hasForbiddenFinancialAction(template))throw Error('unsupported_financial_action_claim');
  if(/[$€£¥]|\b(?:dollars?|cents?|percent)\b|\d[\d.]*%/i.test(template))throw Error('unreferenced_financial_amount');
  const permitted={save_owner_guideline:['saved','recorded','updated'],revoke_rule:['revoked','removed','deleted'],confirm_available_balance:['saved','recorded'],confirm_cash_flow_basis:['recorded','updated'],save_cash_flow:['saved','recorded','updated'],answer_question:['saved','recorded','marked'],annotate_transaction:['saved','recorded','marked','updated'],annotate_transactions:['saved','recorded','marked','updated'],create_reminder:['saved','scheduled'],cancel_reminder:['cancelled','canceled'],defer_questions:['deferred'],save_reimbursement_rule:['saved','recorded'],save_routine_rule:['saved'],propose_budget:['saved']}[committedType]||[];
  const claims=permitted.reduce((value,verb)=>value.replace(new RegExp('\\b'+verb+'\\b','gi'),''),template);
  if(hasUncommittedCompletion(claims))throw Error('uncommitted_claim');
- if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
+ const futureClaims=allowSavedReminderPromise&&committedType==='create_reminder'?template.replace(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+remind\b/gi,''):template;
+ if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(futureClaims))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
  if(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?'))throw Error('untracked_question');
  if(/[{}]/.test(template.replace(/\{\{([^{}]+)\}\}/g,'')))throw Error('invalid_fact_reference');

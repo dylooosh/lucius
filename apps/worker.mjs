@@ -110,7 +110,7 @@ try{
  if(['inbound_text','requested_update'].includes(job.kind)){
  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];if(Number(owner.version)!==sourceVersion)throw Error('stale_version');
  const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent,reportContext,analysisRequest});
- if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis','save_reimbursement_rule'].includes(intent?.type)){
+ if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis','save_reimbursement_rule','save_owner_guideline','save_routine_rule','revoke_rule','create_reminder','cancel_reminder'].includes(intent?.type)){
   try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});}
   catch{console.log(JSON.stringify({committedTextReceiptPreserved:true}));}
  }
