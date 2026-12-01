@@ -1,3 +1,4 @@
+import{reminderWhen}from'./reminder-confirmation.mjs';
 import{saveTransactionCategory}from'./transaction-categories.mjs';
 import{saveCashFlow,deleteCashFlow,confirmCashFlowCoverage,confirmAvailableBalance,confirmCashFlowBasis}from'./cash-flow-schedules.mjs';
 import{saveReminder}from'./reminders.mjs';
@@ -94,7 +95,7 @@ export class Ledger {
         await confirmCashFlowCoverage(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Confirmed the schedule coverage for that date range.']};
       }else if(intent.type==='create_reminder'){
         const reminder=await saveReminder(tx,{owner,intent,sourceMessage:messageId,policy:ownerRow.settings.notificationPolicy});
-        ackPayload={bubbles:['Reminder set for '+new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',dateStyle:'medium',timeStyle:'short'}).format(new Date(reminder.dueAt))+' Pacific.']};
+        ackPayload={bubbles:[Date.parse(reminder.dueAt)!==Date.parse(intent.dueAt)?'I’ll remind you at '+reminderWhen(reminder.dueAt)+' to keep it outside quiet hours.':'Got it.']};
       }else if(intent.type==='cancel_reminder'){
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[owner,intent.reminderId]);
         await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->>'reminderId'=$2 AND state='queued'",[owner,intent.reminderId]);

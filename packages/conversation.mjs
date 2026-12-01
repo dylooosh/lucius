@@ -194,7 +194,7 @@ export async function planReply({db,owner,auth,message,reportDate,channel='text'
  if(conversationPhase==='daily')validateDailyCheckIn(templates,context.dailyCheckIn);
  const questionIds=Array.isArray(parsed.question_ids)?parsed.question_ids:null;
  if(questionIds&&(new Set(questionIds).size!==questionIds.length||questionIds.some(id=>!questions.some(q=>q.id===id))))throw Error('unknown_question_binding');
- if(reminderReceipt&&committedChange.type==='create_reminder'&&(templates.join(' ').match(/\{\{reminder\.when\}\}/g)||[]).length!==1)throw Error('missing_reminder_time_reference');
+ if(reminderReceipt&&committedChange.type==='create_reminder'&&committedChange.reminder.requestedAt&&Date.parse(committedChange.reminder.requestedAt)!==Date.parse(committedChange.reminder.dueAt)&&(templates.join(' ').match(/\{\{reminder\.when\}\}/g)||[]).length!==1)throw Error('missing_reminder_time_reference');
  const bubbles=templates.map(template=>renderReply(template,refs,{intent,allowSavedReminderPromise:reminderReceipt&&committedChange.type==='create_reminder'&&['queued','running'].includes(committedChange.reminder.state),allowConversationQuestions:channel==='voice'||!!alertScope||questionIds!==null,committedType:(conversationPhase==='after_commit'||channel==='voice'&&voiceSession.phase==='after_commit')?committedChange?.type:null}));
  for(let i=0;i<bubbles.length;i++)bubbles[i]=cardSafeText(bubbles[i]);
  const reply=bubbles.join('\n\n');
