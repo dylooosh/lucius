@@ -28,7 +28,7 @@ export async function recordInferenceResult(db,{owner,error=null,notify=false,no
   }
   await tx.query("UPDATE provider_incidents SET first_failed_at=$2,last_failed_at=$3,last_success_at=$4,failure_count=$5,error_class=$6,notice_key=$7 WHERE owner_id=$1 AND provider='chatgpt'",[owner,error?first:null,error?now:previous.last_failed_at,error?previous.last_success_at:now,count,code,error?noticeKey:null]);
   await tx.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'chatgpt',$2,$3,$4) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=excluded.checked_at,error_class=excluded.error_class",[owner,error?(meaningful?'error':'degraded'):'healthy',now,code]);
-  if(!error)await tx.query("UPDATE jobs SET state='queued',attempts=0,due_at=$2,lease_until=NULL,lease_token=NULL WHERE owner_id=$1 AND state='held' AND kind IN ('inbound_text','requested_update','daily','month-end','month-end-correction','event_text') AND payload->'workerFailure'->>'code' IN ('model_rate_limited','model_auth_unavailable','provider_unavailable','model_unavailable')",[owner,now]);
+  if(!error)await tx.query("UPDATE jobs SET state='queued',attempts=0,due_at=$2,lease_until=NULL,lease_token=NULL,payload=payload-'workerFailure' WHERE owner_id=$1 AND state IN ('held','queued') AND kind IN ('inbound_text','requested_update','daily','month-end','month-end-correction','event_text') AND payload->'workerFailure'->>'code' IN ('model_rate_limited','model_auth_unavailable','provider_unavailable','model_unavailable')",[owner,now]);
   return{status:error?(meaningful?'error':'degraded'):'healthy',noticeQueued:notifyFailure||notifyRecovery};
  });
 }

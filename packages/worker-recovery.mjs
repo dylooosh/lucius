@@ -14,8 +14,8 @@ export function workerFailureCode(error){
  return 'runtime_unavailable';
 }
 export async function recoverWorkerConflict(db,{job,error,now=new Date().toISOString()}){
- const code=workerFailureCode(error),retryable=['stale_version','concurrent_sync_retry','database_conflict'].includes(code);
- if(retryable&&job)await db.query("UPDATE jobs SET state='queued',due_at=$4,lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token,new Date(Date.parse(now)+30000).toISOString()]);
+ const code=workerFailureCode(error),providerWait=['model_rate_limited','model_unavailable','provider_unavailable'].includes(code),retryable=providerWait||['stale_version','concurrent_sync_retry','database_conflict'].includes(code);
+ if(retryable&&job)await db.query("UPDATE jobs SET state='queued',due_at=$4,lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1),payload=CASE WHEN $5::jsonb IS NULL THEN payload ELSE jsonb_set(payload,'{workerFailure}',$5::jsonb) END WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token,new Date(Date.parse(now)+(providerWait?15*60000:30000)).toISOString(),providerWait?JSON.stringify({code,at:now}):null]);
  if(!retryable&&job)await db.query("UPDATE jobs SET state=CASE WHEN attempts>=5 THEN 'held' ELSE state END,payload=jsonb_set(payload,'{workerFailure}',$4::jsonb) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token,JSON.stringify({code,at:now})]);
  return {code,retryable};
 }

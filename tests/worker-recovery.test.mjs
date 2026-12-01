@@ -16,3 +16,10 @@ test('Worker diagnostics expose bounded operational categories, never provider b
  assert.equal(workerFailureCode(Error('stale_version')),'stale_version');assert.equal(workerFailureCode({code:'40001'}),'database_conflict');assert.equal(workerFailureCode({status:429,message:'private provider body'}),'model_rate_limited');
  for(const error of [{code:'private account identifier'},Error('private record'),Error('secret_token_value'),{response:{data:'private response'}}])assert.equal(workerFailureCode(error),'runtime_unavailable');
 });
+
+
+test('A quota outage preserves a requested update for a bounded later probe without exhausting its lease attempts',async()=>{
+ const db=new PGlite();try{await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec("INSERT INTO owners(id) VALUES('owner');INSERT INTO jobs(owner_id,id,key,kind,payload,due_at,state,attempts,lease_token) VALUES('owner','waiting','waiting','requested_update','{}',now(),'running',5,'lease')");
+ const job=(await db.query("SELECT * FROM jobs WHERE id='waiting'")).rows[0];const result=await recoverWorkerConflict(db,{job,error:{code:'inference_unavailable',providerCode:'subscription_sharing_usage_limit_exceeded'},now:'2026-12-01T20:00:00Z'});assert.equal(result.retryable,true);assert.equal(result.code,'model_rate_limited');const next=(await db.query("SELECT * FROM jobs WHERE id='waiting'")).rows[0];assert.equal(next.state,'queued');assert.equal(next.attempts,4);assert.equal(next.lease_token,null);assert.equal(new Date(next.due_at).toISOString(),'2026-12-01T20:15:00.000Z');
+ }finally{await db.close();}
+});

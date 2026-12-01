@@ -3,6 +3,10 @@ import{analyzeTransactions,analysisRefs}from'../packages/transaction-analysis.mj
 const accounts=[{id:'card',label:'Synthetic card'},{id:'checking',label:'Synthetic checking'}];
 const tx=(id,merchant,amountCents,kind='spending',extra={})=>({id,date:'2026-11-10',merchant,amountCents,kind,accountId:'card',pending:false,currency:'USD',...extra});
 const selector={from:'2026-11-01',through:'2026-11-30'};
+test('Accounts with the same product label remain separate in account breakdowns',()=>{
+ const sameNames=[{id:'a',label:'Synthetic rewards'},{id:'b',label:'Synthetic rewards'}],transactions=[tx('first','Shop',100,'spending',{accountId:'a'}),tx('second','Shop',200,'spending',{accountId:'b'})];
+ const result=analyzeTransactions({transactions,accounts:sameNames,intent:{type:'analyze_transactions',left:selector,groupBy:'account'}});assert.equal(result.left.groups.length,2);assert.deepEqual(new Set(result.left.groups.map(g=>g.accountId)),new Set(['a','b']));assert.deepEqual(result.left.groups.map(g=>g.netCents).sort((a,b)=>a-b),[100,200]);
+});
 test('Merchant purchases minus received reimbursements uses all matching rows, keeps pending and merchant refunds distinct, and never mutates records',()=>{
  const transactions=[tx('p','Example Market',20000),tx('p2','Example Market',10000),tx('r','ZELLE FROM SAMPLE PERSON ON 11/10 Example Market',-8000,'refund',{accountId:'checking'}),tx('pending','Example Market',5000,'spending',{pending:true}),tx('merchant-refund','Example Market',-1000,'refund'),tx('removed','Example Market',90000,'spending',{removed:true}),tx('other','Other shop',500)];
  const original=structuredClone(transactions),intent={type:'analyze_transactions',left:{...selector,merchant:'Example Market',direction:'debit',metric:'debits'},right:{...selector,counterparty:'Sample Person',descriptionAny:['Example Market'],purposes:['refund'],metric:'credits'}};
