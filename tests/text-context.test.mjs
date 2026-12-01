@@ -1,0 +1,11 @@
+import test from'node:test';import assert from'node:assert/strict';import{reminderTurn,compactFinancialPacket}from'../packages/text-context.mjs';
+test('Reminder context focuses direct requests and their time clarifications, without swallowing unrelated financial questions',()=>{
+ const history=[{direction:'outbound',content:'When would you like the reminder?'}],base={channel:'text',phase:'inbound_text',history};
+ assert.equal(reminderTurn({...base,message:'Remind me to look at my phone bill around 2pm today'}),true);assert.equal(reminderTurn({...base,message:'Later today around 2pm'}),true);assert.equal(reminderTurn({...base,message:'Yes'}),true);
+ assert.equal(reminderTurn({...base,message:'Remind me tomorrow, and what is my account balance?'}),false);assert.equal(reminderTurn({...base,message:'Remind me why we excluded that'}),false);assert.equal(reminderTurn({...base,message:'Remind me at 2pm. What were those purchases?'}),false);assert.equal(reminderTurn({...base,history:[{direction:'outbound',content:'Was that a refund?'}],message:'Yes'}),false);
+});
+test('Compaction removes duplicated internal evidence and simulation inputs while preserving financial facts, IDs needed for actions and source data',()=>{
+ const c={facts:{spentCents:100,transactionIds:['t'],insights:{rankedCategories:[{category:'Test',netCents:100,transactionIds:['t']}]}},history:[{direction:'inbound',content:'Question',provider_key:'private-key'}],questions:[{id:'q',state:'open',text:'Explain',event_id:'e'}],recurringCashFlow:{patterns:[{id:'p',amountCents:100,evidenceTransactionIds:['t']}]},cashFlow:{accounts:[{accountId:'a',lowestCents:50,estimatedInputs:{flows:['details']}}]}};
+ const original=structuredClone(c),p=compactFinancialPacket(c);assert.equal(p.facts.transactionCount,1);assert.equal(p.facts.transactionIds,undefined);assert.equal(p.facts.spentCents,100);assert.equal(p.questions[0].id,'q');assert.equal(p.cashFlow.accounts[0].lowestCents,50);assert.equal(p.cashFlow.accounts[0].estimatedInputs,undefined);assert.equal(p.history[0].provider_key,undefined);assert.deepEqual(c,original);
+ assert.deepEqual(compactFinancialPacket({channel:'voice',history:[]}),{channel:'voice',history:[]});
+});

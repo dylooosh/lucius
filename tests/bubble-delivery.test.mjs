@@ -60,6 +60,6 @@ test('Text guidance leaves model wording and soft bubble lengths intact; voice s
 test('Paragraph breaks create independent bubbles with no two-bubble cap or character splitting',async()=>{
  const db=await fixture();try{
   const owner=(await db.query('SELECT * FROM owners')).rows[0];const infer=async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['First thought.\n\nSecond thought.\n\nThird thought.','Fourth thought.'],question_ids:[],intent_json:null})}]}]});
-  const plan=await planReply({db,owner,infer,message:'Give me the update'});assert.deepEqual(plan.bubbles,['First thought.','Second thought.','Third thought.','Fourth thought.']);
+  const plan=await planReply({db,owner,infer,message:'Explain the connected features'});assert.deepEqual(plan.bubbles,['First thought.','Second thought.','Third thought.','Fourth thought.']);
  }finally{await db.close();}
 });
