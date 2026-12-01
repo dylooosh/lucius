@@ -48,3 +48,10 @@ test('Text guidance leaves model wording and soft bubble lengths intact; voice s
   await planReply({db,owner,channel:'voice',message:'Explain the policy',infer:async(_auth,request)=>{assert.equal(request.text.format.schema.properties.reply.type,'string');assert.equal(request.text.format.schema.properties.bubbles,undefined);return {output:[{content:[{type:'output_text',text:JSON.stringify({reply:'A synthetic spoken reply.',intent_json:null})}]}]};}});
  }finally{await db.close();}
 });
+
+test('Paragraph breaks create independent bubbles with no two-bubble cap or character splitting',async()=>{
+ const db=await fixture();try{
+  const owner=(await db.query('SELECT * FROM owners')).rows[0];const infer=async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['First thought.\n\nSecond thought.\n\nThird thought.','Fourth thought.'],question_ids:[],intent_json:null})}]}]});
+  const plan=await planReply({db,owner,infer,message:'Give me the update'});assert.deepEqual(plan.bubbles,['First thought.','Second thought.','Third thought.','Fourth thought.']);
+ }finally{await db.close();}
+});

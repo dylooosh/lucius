@@ -16,3 +16,10 @@ test('Ambiguous, pending, outside-account and loan movements remain unresolved',
  assert.deepEqual(matchOwnedTransfers([a,b],accounts,{excludedIds:['a']}),{});
  assert.deepEqual(matchOwnedTransfers([a,{...b,date:'2026-11-25'}],accounts),{});
 });
+
+test('Explicit car repayments pair with the corresponding owned-loan receipt without counting either as shopping',()=>{
+ const owned=[...accounts,{id:'auto-loan',coverage:{type:'loan'}}];const movements=[tx('payment','checking',45678,'LOAN_PAYMENTS_CAR_PAYMENT'),tx('receipt','auto-loan',-45678,'LOAN_PAYMENTS_OTHER_PAYMENT')];
+ const matched=matchOwnedTransfers(movements,owned);assert.deepEqual(matched,{payment:'car_payment',receipt:'car_payment'});
+ assert.equal(classifyTransaction(movements[1],{matchedPurposes:matched}).kind,'car_payment');
+ assert.deepEqual(matchOwnedTransfers([...movements,{...movements[1],id:'duplicate'}],owned),{});
+});

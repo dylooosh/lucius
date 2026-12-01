@@ -4,6 +4,8 @@ import {money} from './finance.mjs';
 export function replyFacts({allocation,facts,liabilities=[],balances=[]}) {
  const refs={};
  if(Number.isSafeInteger(facts.spentCents))refs.postedSubtotal=money(facts.spentCents);
+ if(Number.isSafeInteger(facts.elapsedBps))refs.calendar=`${(facts.elapsedBps/100).toFixed(1)}%`;
+ if(!facts.complete&&Number.isSafeInteger(facts.consumedBps)&&facts.budgetApplicable!==false)refs.postedConsumed=`${(facts.consumedBps/100).toFixed(1)}%`;
  if(!facts.complete&&facts.insights){
   for(const [index,entry]of facts.insights.rankedCategories.entries())refs['report.knownCategory.'+index]=money(entry.netCents);
   for(const [index,entry]of facts.insights.largestPurchases.entries())refs['report.knownPurchase.'+index]=money(entry.amountCents);

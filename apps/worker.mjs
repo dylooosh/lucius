@@ -45,7 +45,7 @@ try{
  activeJob=job;
  if(job){
  if(!['daily','month-end','inbound_text','delivery_probe','month-end-correction','event_text','reminder','cash_flow_reconcile'].includes(job.kind))throw Error('unsupported_job');
- let message='Write the scheduled '+job.kind+' check-in.';
+ let message=job.kind==='daily'?'Give the owner their daily spending update naturally in the existing text conversation.':'Give the owner their '+job.kind+' financial review.';
  if(job.kind==='cash_flow_reconcile'){
   const currentOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0],risk=await buildFinancialContext({db,owner:currentOwner});
   const result=await queueCashFlowAlerts({db,owner:currentOwner,forecasts:risk.context.cashFlow.accounts,policy:config.alertPolicy,sourceFresh:alertSourceFresh(risk.facts)});

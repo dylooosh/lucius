@@ -7,8 +7,8 @@ export function activityFingerprint(transactions,facts){
  return createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 }
 export function dailyCheckIn(facts,previousReport=null){
- const requiredRefs=facts.complete?['spending','budget','remaining','calendar',...(facts.consumedBps===null?[]:['consumed'])]:[...(Number.isSafeInteger(facts.spentCents)?['postedSubtotal']:[]),...(facts.budgetApplicable!==false?['budget']:[])];
- const pacing=facts.complete?(facts.remainingCents<0?'over_budget':facts.spentCents>facts.expectedCents?'ahead_of_calendar':'within_calendar'):'unknown';
+ const requiredRefs=facts.complete?['spending','budget','remaining','calendar',...(facts.consumedBps===null?[]:['consumed'])]:[...(Number.isSafeInteger(facts.spentCents)?['postedSubtotal']:[]),...(facts.budgetApplicable!==false?['budget']:[]),...(Number.isSafeInteger(facts.consumedBps)&&facts.budgetApplicable!==false?['postedConsumed']:[]),...(Number.isSafeInteger(facts.elapsedBps)?['calendar']:[])];
+ const pacing=facts.complete?(facts.remainingCents<0?'over_budget':facts.spentCents>facts.expectedCents?'ahead_of_calendar':'within_calendar'):'provisional';
  const result={requiredRefs,needsCoverageExplanation:!facts.complete,pacing,comparison:{available:false},communication:{repeatWarning:false,quietDayClaimAllowed:false}};
  const prior=previousReport?.facts;
  if(!facts.complete||!prior?.complete||prior.window?.start!==facts.window.start||prior.date>=facts.date||prior.budgetCents!==facts.budgetCents||prior.budgetVersion!==facts.budgetVersion||prior.refundPolicy!==facts.refundPolicy)return result;

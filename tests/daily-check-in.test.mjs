@@ -54,3 +54,12 @@ test('The actual daily inference path receives sent-report changes and rejects m
   await assert.rejects(planReply({...args,infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['Synthetic report'],intent_json:JSON.stringify({type:'stop_calls'})})}]}]})}),/unexpected_report_mutation/);
  }finally{await db.close();}
 });
+
+import{replyFacts,renderReply}from'../packages/reply-facts.mjs';
+test('An unresolved payment cannot suppress calendar progress or the known spending percentage',()=>{
+ const current={...facts('2026-11-30'),complete:false},contract=dailyCheckIn(current),refs=replyFacts({facts:current});
+ assert.equal(refs.calendar,'100.0%');assert.equal(refs.postedConsumed,'70.0%');assert.equal(refs.remaining,undefined);
+ const text='Accounted for {{postedSubtotal}} of {{budget}}. That is {{postedConsumed}} with {{calendar}} of the month gone.';
+ validateDailyCheckIn([text],contract);assert.match(renderReply(text,refs),/70.0%/);
+ assert.throws(()=>validateDailyCheckIn(['Known spending {{postedSubtotal}} against {{budget}}.'],contract),/missing_required_fact/);
+});
