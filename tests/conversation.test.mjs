@@ -1,5 +1,5 @@
 import test from'node:test';import assert from'node:assert/strict';import{readFile}from'node:fs/promises';import{PGlite}from'@electric-sql/pglite';
-import{Ledger}from'../packages/ledger.mjs';import{planReply,commitReply}from'../packages/conversation.mjs';import{ensureQuestions}from'../packages/questions.mjs';import{classifyTransaction}from'../packages/classification.mjs';import{localDate}from'../packages/finance.mjs';
+import{Ledger}from'../packages/ledger.mjs';import{planReply,commitReply,buildFinancialContext}from'../packages/conversation.mjs';import{ensureQuestions}from'../packages/questions.mjs';import{classifyTransaction}from'../packages/classification.mjs';import{localDate}from'../packages/finance.mjs';
 test('A transaction answer changes canonical classification across conversations; routine rules are reversible and never classify money',async()=>{
  const db=new PGlite();await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec(await readFile(new URL('../migrations/002_liabilities.sql',import.meta.url),'utf8'));
  const settings={spendingBudgetCents:253700,monthlyAllocationCents:{rent:123900}};
@@ -49,5 +49,16 @@ test('A purchase explanation survives beyond recent chat, and individual observe
   let packet;const owner=(await db.query('SELECT * FROM owners')).rows[0];
   const plan=await planReply({db,owner,message:'What was that purchase for?',infer:async(_auth,request)=>{packet=JSON.parse(request.input[1].content);return {output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['That entry was {{transaction.remembered.amount}}.'],question_ids:[],intent_json:null})}]}]};}});
   assert.equal(plan.reply,'That entry was $123.45.');assert.ok(packet.data.annotations.some(a=>a.explanation==='That was a Christmas gift for my brother.'));assert.ok(packet.data.history.every(h=>!h.content.includes('Christmas')));assert.equal(packet.data.facts.complete,false);
+ }finally{await db.close();}
+});
+
+
+test('An older unresolved payment retains identifying facts beyond the recent transaction limit',async()=>{
+ const db=new PGlite();try{
+ for(const f of ['001_core.sql','002_liabilities.sql'])await db.exec(await readFile(new URL('../migrations/'+f,import.meta.url),'utf8'));
+ await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{spendingBudgetCents:200000}]);await db.exec("INSERT INTO plaid_items(owner_id,id) VALUES('owner','item')");
+ for(let i=0;i<42;i++){const id=i===41?'older-transfer':'newer-'+i;await db.query("INSERT INTO transactions(owner_id,item_id,id,data) VALUES('owner','item',$1,$2)",[id,{id,date:i===41?'2026-11-02':'2026-11-30',merchant:i===41?'Synthetic Apple Cash':'Synthetic shop',amountCents:i===41?30000:100,currency:'USD',pending:false,category:'GENERAL_MERCHANDISE',raw:{personal_finance_category:{primary:'GENERAL_MERCHANDISE',detailed:'GENERAL_MERCHANDISE_OTHER_GENERAL_MERCHANDISE',confidence_level:'HIGH'}}}]);}
+ const built=await buildFinancialContext({db,owner:(await db.query('SELECT * FROM owners')).rows[0],reportDate:'2026-11-30'});
+ assert.equal(built.context.recentTransactions.some(t=>t.id==='older-transfer'),false);assert.equal(built.context.spendingReview.entries.find(t=>t.id==='older-transfer').date,'2026-11-02');assert.equal(built.refs['transaction.older-transfer.amount'],'$300.00');
  }finally{await db.close();}
 });
