@@ -18,7 +18,7 @@ export function validateIntent(intent, context) {
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
   const allowed = {
     answer_question: ['type','questionId','answer','purpose','category','coverageComplete','refundPolicy'],
-    annotate_transaction: ['type','transactionId','purpose','category'],
+    annotate_transaction: ['type','transactionId','purpose','category','note'],
     annotate_transactions:['type','entries'],
     defer_questions: ['type','questionIds','until'],
     acknowledge_event: ['type','eventId'],
@@ -41,12 +41,13 @@ export function validateIntent(intent, context) {
   if(intent.type==='annotate_transactions'){
     if(!Array.isArray(intent.entries)||!intent.entries.length||intent.entries.length>20||new Set(intent.entries.map(e=>e?.transactionId)).size!==intent.entries.length)throw Error('invalid_transactions');
     for(const entry of intent.entries){
-      if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['transactionId','purpose','category'].includes(k)))throw Error('invalid_transactions');
+      if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['transactionId','purpose','category','note'].includes(k)))throw Error('invalid_transactions');
       validateIntent({type:'annotate_transaction',...entry},context);
     }
   }
   if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
   if(intent.category!==undefined){validateCategory(intent.category);if(!intent.purpose)throw Error('category_requires_transaction_purpose');}
+  if(intent.note!==undefined&&(!['annotate_transaction'].includes(intent.type)||typeof intent.note!=='string'||intent.note.length>1500||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(intent.note)))throw Error('invalid_transaction_note');
   if (intent.purpose!==undefined && !['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(intent.purpose)) throw new Error('invalid_purpose');
   if(intent.type==='answer_question'&&intent.questionId?.startsWith('purpose:')&&intent.purpose===undefined)throw Error('missing_classification_purpose');
   if(intent.refundPolicy!==undefined&&(intent.questionId!=='onboarding:refund-policy'||!['posting_month','original_month'].includes(intent.refundPolicy)))throw Error('invalid_refund_policy');

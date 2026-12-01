@@ -17,7 +17,8 @@ export async function syncBankItems({db,ledger,plaid,owner,items,now=()=>new Dat
      if(!account.account_id||!account.name||seen.has(account.account_id))throw Error('invalid_account');
      seen.add(account.account_id);
      const b=account.balances;if(b?.iso_currency_code!=='USD')throw Error('unsupported_currency');
-     const stored=await tx.query('INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,id) DO UPDATE SET label=excluded.label,coverage=excluded.coverage WHERE accounts.item_id=excluded.item_id RETURNING id',[owner,account.account_id,item.id,account.name,{type:account.type,subtype:account.subtype,currency:b.iso_currency_code,institution:item.institutionName||null,providerPresent:true}]);
+     const productName=account.type==='credit'&&/^credit\s*card$/i.test(account.name.trim())&&account.official_name?.trim()?account.official_name.trim():account.name;
+     const stored=await tx.query('INSERT INTO accounts(owner_id,id,item_id,label,coverage) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,id) DO UPDATE SET label=excluded.label,coverage=excluded.coverage WHERE accounts.item_id=excluded.item_id RETURNING id',[owner,account.account_id,item.id,productName,{type:account.type,subtype:account.subtype,currency:b.iso_currency_code,institution:item.institutionName||null,providerPresent:true}]);
      if(!stored.rows.length)throw Error('account_item_mismatch');
      const amount=value=>value==null?null:cents(value);
      await tx.query('INSERT INTO balance_snapshots(owner_id,id,data) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[owner,`${account.account_id}:${observedAt}`,{accountId:account.account_id,observedAt,currency:'USD',providerUpdatedAt:b.last_updated_datetime||null,freshness:'cached',currentCents:amount(b.current),availableCents:amount(b.available),limitCents:amount(b.limit)}]);

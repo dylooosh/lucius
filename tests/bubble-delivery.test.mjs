@@ -5,6 +5,14 @@ async function fixture(bubbles=['First synthetic bubble.','Second synthetic bubb
  await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{spendingBudgetCents:100000}]);
  await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES('owner','message','reply:synthetic','text',$1)",[{bubbles}]);return db;
 }
+test('Several actionable persisted questions can share a reply without a question-count cap',async()=>{
+ const db=await fixture();try{
+ const owner=(await db.query('SELECT * FROM owners')).rows[0];let schema;
+ const ids=['onboarding:account-coverage','onboarding:refund-policy'];
+ const plan=await planReply({db,owner,message:'What information is missing?',infer:async(_auth,request)=>{schema=request.text.format.schema;return{output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['{{question.'+ids[0]+'}} {{question.'+ids[1]+'}}'],question_ids:ids,intent_json:null})}]}]};}});
+ assert.equal(schema.properties.question_ids.maxItems,undefined);assert.deepEqual(plan.questionIds,ids);assert.match(plan.reply,/month/);
+ }finally{await db.close();}
+});
 test('Model-written bubbles are sent individually in order, each with durable history and delivery identity',async()=>{
  const db=await fixture();try{
   const sent=[];const transport={send:async envelope=>{assert.equal(envelope.payload.bubbles.length,1);sent.push(envelope.payload.bubbles[0]);return{id:'synthetic-'+sent.length};}};

@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { previousMonth, snapshot, money, localDate,categoryAmount } from './finance.mjs';
+import {monthWindow} from './finance.mjs';
+// Calendar-day cadence survives month boundaries and DST without drifting the
+// local delivery hour. The anchor is a reporting day, not a last-run timestamp.
+export function regularReportDay(date,schedule={}) {
+  if(!schedule||schedule.everyDays===undefined)return true;
+  if(!Number.isInteger(schedule.everyDays)||schedule.everyDays<1||schedule.everyDays>31)throw Error('invalid_report_cadence');
+  monthWindow(date);monthWindow(schedule.anchorDate);
+  const days=Math.round((Date.parse(date+'T00:00:00Z')-Date.parse(schedule.anchorDate+'T00:00:00Z'))/86400000);
+  return days>=0&&days%schedule.everyDays===0;
+}
 const clockParts = instant => Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).filter(p=>p.type!=='literal').map(p=>[p.type,p.value]));
-export async function scheduleReports(ledger, owner, instant, { dailyHour=19, monthEndHour=9, enabled=false, monthEndGraceDays=3 }={}) {
+export async function scheduleReports(ledger, owner, instant, { dailyHour=19, monthEndHour=9, enabled=false, monthEndGraceDays=3, regularSchedule={} }={}) {
   if (!enabled) return [];
   const now=clockParts(instant), date=localDate(instant), keys=[];
-  if (Number(now.hour)>=dailyHour) {
+  if (Number(now.hour)>=dailyHour&&regularReportDay(date,regularSchedule)) {
     const key=`daily:${date}`;
     await ledger.enqueue(owner,key,'daily',{date},instant);keys.push(key);
   }

@@ -52,7 +52,7 @@ export function renderReply(template,refs,{intent=null,allowConversationQuestion
  if(hasUncommittedCompletion(claims))throw Error('uncommitted_claim');
  if(/\b(?:i['’]ll|i will|we['’]ll|we will)\s+(?:remind|notify|call|text|message|send|check back|follow up)\b/i.test(template))throw Error('uncommitted_future_action');
  const questions=template.match(/\{\{question\.[^{}]+\}\}/g)||[];
- if(questions.length>1||(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?')))throw Error('untracked_question');
+ if(!allowConversationQuestions&&template.replace(/\{\{[^{}]+\}\}/g,'').includes('?'))throw Error('untracked_question');
  if(/[{}]/.test(template.replace(/\{\{([^{}]+)\}\}/g,'')))throw Error('invalid_fact_reference');
  const rendered=template.replace(/\{\{([^{}]+)\}\}/g,(_,key)=>{
   if(!Object.hasOwn(refs,key))throw Error('unknown_fact_reference');return refs[key];

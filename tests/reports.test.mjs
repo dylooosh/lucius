@@ -3,7 +3,17 @@ import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
 import { Ledger } from '../packages/ledger.mjs';
-import { scheduleReports, monthEndFacts, persistReport } from '../packages/reports.mjs';
+import { scheduleReports, monthEndFacts, persistReport,regularReportDay } from '../packages/reports.mjs';
+test('Every-other-day reporting follows anchored local dates across months and DST; month-end is independent',async()=>{
+ const regularSchedule={everyDays:2,anchorDate:'2026-11-30'};
+ assert.equal(regularReportDay('2026-12-01',regularSchedule),false);assert.equal(regularReportDay('2026-12-02',regularSchedule),true);assert.equal(regularReportDay('2027-01-01',regularSchedule),true);
+ assert.equal(regularReportDay('2026-11-29',regularSchedule),false);
+ assert.equal(regularReportDay('2027-03-15',{everyDays:2,anchorDate:'2027-03-13'}),true);
+ const queued=[],ledger={enqueue:async(...args)=>queued.push(args)};
+ assert.deepEqual(await scheduleReports(ledger,'o','2026-12-02T03:00:00Z',{enabled:true,regularSchedule}),['month-end:2026-11']);
+ assert.deepEqual(await scheduleReports(ledger,'o','2026-12-03T03:00:00Z',{enabled:true,regularSchedule}),['daily:2026-12-02','month-end:2026-11']);
+ assert.throws(()=>regularReportDay('2026-12-02',{everyDays:0,anchorDate:'2026-11-30'}),/invalid_report_cadence/);
+});
 test('one daily key, correct closed month, missed-day and AI-outage holds',async()=>{
   const db=new PGlite();await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
   await db.query("INSERT INTO owners(id) VALUES('o')");const ledger=new Ledger(db);

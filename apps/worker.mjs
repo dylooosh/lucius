@@ -11,6 +11,7 @@ import{checkAlertTextDelivery,alertSourceFresh}from'../packages/alert-dispatch.m
 import{cleanVoiceTemps}from'../packages/voice-temp.mjs';
 import{prepareDeliveryProbe}from'../packages/delivery-probe.mjs';
 import{runtimeConfig}from'../packages/runtime-config.mjs';
+import{regularReportDay}from'../packages/reports.mjs';
 const config=await runtimeConfig();
 import{planReply,commitReply,buildFinancialContext}from'../packages/conversation.mjs';
 import{readFile}from'node:fs/promises';import{randomUUID}from'node:crypto';import{execFile}from'node:child_process';import{promisify}from'node:util';import pg from'pg';
@@ -40,7 +41,7 @@ try{
  try{await cleanVoiceTemps('/var/lib/lucius/voice-diagnostics',{olderThanMs:48*3600000});}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
- await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports});
+ await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports,regularSchedule:owner.settings.reportSchedule||{}});
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  activeJob=job;
  if(job){
@@ -69,7 +70,7 @@ try{
   if(!probe.rescheduled)await ledger.finish(job);message=null;
  }
 
- if(job.kind==='daily'&&job.payload.date!==localDate(new Date())){await ledger.finish(job);message=null;}
+ if(job.kind==='daily'&&(job.payload.date!==localDate(new Date())||!regularReportDay(job.payload.date,owner.settings.reportSchedule||{}))){await ledger.finish(job);message=null;}
  if(job.kind==='inbound_text'){
  const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
  if(/^connect lucius$/i.test(message.trim())){await ledger.finish(job);message=null;}

@@ -1,0 +1,35 @@
+[Unit]
+Description=Lucius private ledger sheet sync
+After=postgresql.service network-online.target
+Requires=lucius-metadata-firewall.service
+After=lucius-metadata-firewall.service
+[Service]
+Slice=lucius.slice
+Type=oneshot
+User=lucius
+Group=lucius
+WorkingDirectory=/opt/lucius
+ExecStart=/usr/local/bin/node /opt/lucius/scripts/sync-sheets.mjs
+TimeoutStartSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/lucius
+UMask=0077
+MemoryMax=1G
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+TasksMax=128

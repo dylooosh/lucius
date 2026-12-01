@@ -1,0 +1,15 @@
+# Private ledger sheet
+
+PostgreSQL remains authoritative. The sheet projects financial transactions, account snapshots and calculated spending. It excludes credentials, raw provider payloads, message history and operational jobs. Sheet access does not authorize a payment or bank-data modification.
+
+On Transactions, edit purpose, category or note, then check Apply. Blank edit cells keep the current value; `[clear]` in Edit note removes a saved note. Only posted entries may be annotated. Unknown payments need an explicit purpose before a note/category can be saved. The result column confirms Saved or explains a conflict. Bank amounts, dates, account facts, effective ledger fields and hidden record identities are protected.
+
+The one-minute sync retains input cells during outbound refreshes. It never clears pending drafts or the Apply checkbox. Changed input creates a new command. An unchanged old command is not automatically reapplied after another ledger update. After a conflict, review the current values and change the edit to retry. Whole-row reordering retains record identity; partial-column sorting can corrupt any spreadsheet and must be avoided. Duplicate/unknown identities and changed headers stop syncing rather than guessing.
+
+Every accepted edit passes canonical ledger validation under an owner lock, records an audit entry and increments the ledger version. A unique command receipt prevents duplicate writes across restarts. Per-entry revisions prevent a stale sheet edit from silently overwriting a newer annotation or bank revision. Purpose direction, field bounds and ownership are checked; edit formulas are rejected and exported descriptions are literal strings.
+
+Background access needs a dedicated Google service account with no project IAM roles or domain-wide delegation. Enable only Google Sheets API, share only this spreadsheet with that service account, and allow its email in the protected ranges. Do not attach a billing account. Store its JSON key at `/etc/lucius/sheets-service-account.json`, root:lucius 0640. Put enabled, ownerId, spreadsheetId and exact Overview/Transactions/Accounts sheet IDs in `/etc/lucius/sheets.json`, also root:lucius 0640. Never commit either file. The existing interactive Google connector cannot supply unattended server credentials.
+
+Install the provided sheets-sync service and timer only after permissions and credentials are ready. Verify one real API read/write, canonical round-trip behavior and provider health before enabling the timer. Until then, the sheet must visibly say Connection needed. An old timestamp is not evidence of a successful current sync. The encrypted backup covers `/etc/lucius` and the optional encrypted sheet command state.
+
+Regular spending updates use `owners.settings.reportSchedule` with `everyDays` and a local ISO `anchorDate`. The worker uses the existing 7 PM Pacific hour. Month-end reports, alerts, calls and reminders retain their independent schedules. A stored job for a skipped day is retired without delivery.

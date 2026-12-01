@@ -7,7 +7,9 @@ stage=$(mktemp -d /var/lib/lucius-backups/staging.XXXXXXXX)
 trap 'rm -rf "$stage"' EXIT INT TERM
 chmod 700 "$stage"
 runuser -u postgres -- pg_dump -Fc lucius > "$stage/database.dump"
-tar -C / -cf "$stage/credentials.tar" etc/lucius var/lib/lucius/auth var/lib/lucius/bank-auth var/lib/lucius/sip-auth var/lib/lucius/.linq var/lib/lucius/host-id
+set -- etc/lucius var/lib/lucius/auth var/lib/lucius/bank-auth var/lib/lucius/sip-auth var/lib/lucius/.linq var/lib/lucius/host-id
+if [ -d /var/lib/lucius/sheets-sync ]; then set -- "$@" var/lib/lucius/sheets-sync; fi
+tar -C / -cf "$stage/credentials.tar" "$@"
 tar -C "$stage" -cf "$stage/backup.tar" database.dump credentials.tar
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 /usr/local/bin/node /opt/lucius/scripts/backup-crypto.mjs encrypt "$stage/backup.tar" "/var/lib/lucius-backups/$stamp.sealed" /etc/lucius/backup-public.pem

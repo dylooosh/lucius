@@ -57,7 +57,7 @@ export class Ledger {
     if(!message)throw new Error('unknown_inbound_message');
     return this.applyIntent({owner,messageId,providerKey:message.provider_key,channel:message.channel,content:message.content,expectedVersion,intent,stored:true,ackPayload});
   }
-  async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent, stored=false, ackPayload }) {
+  async applyIntent({ owner, messageId, providerKey, channel, content, expectedVersion, intent, stored=false, ackPayload, queueAcknowledgement=true, beforeApply=null }) {
     return this.db.transaction(async tx=>{
       const ownerRow = (await tx.query('SELECT * FROM owners WHERE id=$1 FOR UPDATE',[owner])).rows[0];
       if (!ownerRow) throw new Error('unknown_owner');
@@ -69,6 +69,9 @@ export class Ledger {
       const inserted = await tx.query(`INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,$4,'inbound',$5) ON CONFLICT(owner_id,provider_key) DO NOTHING RETURNING id`,[owner,messageId,providerKey,channel,content]);
       if (!inserted.rows.length) return {duplicate:true};
       }
+      // Trusted adapter preconditions run under the same owner lock as the write.
+      // They are never read from model output or user-supplied code.
+      if(beforeApply)await beforeApply(tx,ownerRow);
       const questionIds = (await tx.query("SELECT id FROM questions WHERE owner_id=$1 AND state IN ('open','deferred')",[owner])).rows.map(r=>r.id);
       const transactionIds = (await tx.query('SELECT id FROM transactions WHERE owner_id=$1',[owner])).rows.map(r=>r.id);
       const eventIds = (await tx.query("SELECT id FROM events WHERE owner_id=$1 AND status='open'",[owner])).rows.map(r=>r.id);
@@ -128,6 +131,11 @@ export class Ledger {
         await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+annotation.transactionId]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+annotation.transactionId]);
         if(intent.type==='annotate_transactions')await saveTransactionCategory(tx,{owner,intent:annotation,sourceMessage:messageId,version:expectedVersion+1});
+        if(annotation.note!==undefined){
+          const ruleId='transaction-note:'+annotation.transactionId,definition={action:'transaction_note_override',transactionId:annotation.transactionId,note:annotation.note,sourceMessage:messageId};
+          await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5) ON CONFLICT(owner_id,id) DO UPDATE SET version=excluded.version,definition=excluded.definition,effective_date=excluded.effective_date,revoked_at=NULL',[owner,ruleId,expectedVersion+1,definition,transaction.date]);
+          await tx.query('INSERT INTO rule_revisions(owner_id,rule_id,version,definition) VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
+        }
        }
       } else if (['acknowledge_event','acknowledge_events'].includes(intent.type)) {
        for(const eventId of intent.type==='acknowledge_events'?intent.eventIds:[intent.eventId]){
@@ -163,7 +171,7 @@ export class Ledger {
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
       await tx.query('INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,$3,$4,$5)',[id(),owner,intent.type,messageId,{version:expectedVersion+1}]);
       const outcome = {saved:true, version:expectedVersion+1, type:intent.type, requiresConfirmation:intent.type==='propose_budget'};
-      await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,$4,$5)",[owner,id(),`ack:${providerKey}`,channel,ackPayload||outcome]);
+      if(queueAcknowledgement)await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,$4,$5)",[owner,id(),`ack:${providerKey}`,channel,ackPayload||outcome]);
       return outcome;
     });
   }
