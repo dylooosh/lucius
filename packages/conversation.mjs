@@ -87,7 +87,7 @@ export async function buildFinancialContext({db,owner,reportDate,channel='text'}
  context.spendingReview={needsOwnerInput:ownerReviewQuestions.length,unresolvedEntries:unresolved.length,entries:unresolved.map(t=>({id:t.id,date:t.date,merchant:t.merchant,amountCents:t.amountCents,category:t.category})),questionIds:ownerReviewQuestions.map(q=>q.id),automaticallyClassified:cc.posted-cc.unresolved,estimatedRoutinePurchases:txs.filter(t=>!t.removed&&!t.pending&&t.date>=window.start&&t.date<window.end&&t.classification?.estimated).length,feedIssues:coverage.filter(c=>c.stale||c.error||!c.initialized).length};
  return {context,refs,facts,questions,transactions:txs};
 }
-export async function planReply({db,owner,auth,message,reportDate,channel='text',model='gpt-6.2-sol',infer=generate,conversationPhase='normal',channelCapabilities={},voiceSession={},committedChange=null,alertScope=null,simulation=null,analysisResults=[],requestedUpdate=false,readDepth=0}){
+export async function planReply({db,owner,auth,message,reportDate,channel='text',model='gpt-6.2-sol',infer=generate,conversationPhase='normal',channelCapabilities={},voiceSession={},committedChange=null,alertScope=null,simulation=null,analysisResults=[],requestedUpdate=false,readDepth=0,refreshForReport=null}){
  if(infer===generate)await checkModelCooldown(db,owner.id);
  const contextStarted=performance.now();
  let {context,refs,facts,questions,transactions}=await buildFinancialContext({db,owner,reportDate,channel});
@@ -148,17 +148,18 @@ export async function planReply({db,owner,auth,message,reportDate,channel='text'
   if(intent.type==='request_update'){
    if(channel!=='text'||conversationPhase==='daily'||Object.keys(intent).some(k=>!['type','date'].includes(k)))throw Error('invalid_update_request');
    const date=intent.date||localDate(new Date());monthWindow(date);if(date>localDate(new Date()))throw Error('invalid_update_date');
-   return planReply({db,owner,auth,message,reportDate:date,channel,model,infer,conversationPhase:'daily',channelCapabilities,committedChange,requestedUpdate:true,readDepth:readDepth+1});
+   if(refreshForReport){await refreshForReport();owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];}
+   return planReply({db,owner,auth,message,reportDate:date,channel,model,infer,conversationPhase:'daily',channelCapabilities,committedChange,requestedUpdate:true,readDepth:readDepth+1,refreshForReport});
   }
   let result;try{result=analyzeTransactions({transactions,accounts:context.linkedAccounts,intent});}catch(error){result={readOnly:true,error:error.message};}
   result.request=intent;
-  return planReply({db,owner,auth,message,reportDate,channel,model,infer,conversationPhase,channelCapabilities,voiceSession,committedChange,simulation,analysisResults:[...analysisResults,result],requestedUpdate,readDepth:readDepth+1});
+  return planReply({db,owner,auth,message,reportDate,channel,model,infer,conversationPhase,channelCapabilities,voiceSession,committedChange,simulation,analysisResults:[...analysisResults,result],requestedUpdate,readDepth:readDepth+1,refreshForReport});
  }
  if(analysisResults.length&&intent)throw Error('unexpected_analysis_mutation');
  if(intent?.type==='simulate_cash_flow'){
   if(readDepth>=4||simulation||alertScope||['daily','month-end','month-end-correction'].includes(conversationPhase)||['opening','recognition_uncertain','after_commit'].includes(voiceSession.phase)||voiceSession.mayEndCall)throw Error('unexpected_scenario_request');
   const result=simulateCashFlow(context,intent);
-  return planReply({db,owner,auth,message,reportDate,channel,model,infer,conversationPhase:'scenario_result',channelCapabilities,voiceSession,simulation:result,readDepth:readDepth+1});
+  return planReply({db,owner,auth,message,reportDate,channel,model,infer,conversationPhase:'scenario_result',channelCapabilities,voiceSession,simulation:result,readDepth:readDepth+1,refreshForReport});
  }
  if(simulation&&intent)throw Error('unexpected_scenario_mutation');
  if(conversationPhase==='after_commit'&&intent)throw Error('unexpected_text_mutation');
@@ -178,7 +179,7 @@ export async function planReply({db,owner,auth,message,reportDate,channel='text'
  for(let i=0;i<bubbles.length;i++)bubbles[i]=cardSafeText(bubbles[i]);
  const reply=bubbles.join('\n\n');
 if(channel==='voice'){validateVoiceWording(reply,{opening:voiceSession.phase==='opening'});if((['opening','recognition_uncertain','after_commit'].includes(voiceSession.phase)||voiceContextMode==='summary'||voiceContextMode==='social')&&intent)throw Error('unexpected_voice_mutation');}
-return {reportContext:['daily','month-end','month-end-correction'].includes(conversationPhase)?{date:facts.date,phase:conversationPhase,ownerRequested:requestedUpdate}:null,analysisRequest:analysisResults.length?{questionIds:questionIds||[],query:message,intents:analysisResults.map(r=>r.request),requestedAt:new Date().toISOString()}:null,reply,bubbles:channel==='text'?bubbles:null,questionIds:alertScope?[alertScope.questionId]:(questionIds||[]),intent,facts,questions:voiceContextMode==='full'?questions:[],context,voiceContextMode,timing:{contextSeconds,...generationMetrics},shouldEndCall:channel==='voice'&&voiceSession.mayEndCall===true};
+return {sourceVersion:Number(owner.version),reportContext:['daily','month-end','month-end-correction'].includes(conversationPhase)?{date:facts.date,phase:conversationPhase,ownerRequested:requestedUpdate}:null,analysisRequest:analysisResults.length?{questionIds:questionIds||[],query:message,intents:analysisResults.map(r=>r.request),requestedAt:new Date().toISOString()}:null,reply,bubbles:channel==='text'?bubbles:null,questionIds:alertScope?[alertScope.questionId]:(questionIds||[]),intent,facts,questions:voiceContextMode==='full'?questions:[],context,voiceContextMode,timing:{contextSeconds,...generationMetrics},shouldEndCall:channel==='voice'&&voiceSession.mayEndCall===true};
 }
 export async function commitReply({db,ledger,owner,messageId,key,reply,bubbles=null,questionIds=[],intent,channel='text',reportContext=null,analysisRequest=null}){
  // The generated reply uses facts from before this mutation. Deliver only the

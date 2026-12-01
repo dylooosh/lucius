@@ -21,6 +21,10 @@ const run=promisify(execFile),pool=new pg.Pool({user:'lucius',database:'lucius',
 const lock=await pool.connect();const locked=(await lock.query('SELECT pg_try_advisory_lock(719342) AS locked')).rows[0].locked;if(!locked){lock.release();await pool.end();process.exit(0);}
 const auth=new EncryptedCredentialStore('/var/lib/lucius/auth',await readFile('/etc/lucius/credential.key'));
 const chat=config.chatId;
+const refreshBankForReport=async()=>{
+ try{await run('/usr/local/bin/node',['/opt/lucius/scripts/sync-bank.mjs'],{timeout:180000,maxBuffer:65536});}
+ catch{await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) SELECT id,'plaid','error',now(),'pre_report_sync_incomplete' FROM owners ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class='pre_report_sync_incomplete'");}
+};
 let activeJob=null;
 try{
  const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
@@ -84,10 +88,7 @@ try{
  }
  }
  if(message){
- if(['daily','month-end','month-end-correction'].includes(job.kind)){
-  try{await run('/usr/local/bin/node',['/opt/lucius/scripts/sync-bank.mjs'],{timeout:180000,maxBuffer:65536});}
-  catch{await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'plaid','error',now(),'pre_report_sync_incomplete') ON CONFLICT(owner_id,provider) DO UPDATE SET status='error',checked_at=now(),error_class='pre_report_sync_incomplete'",[owner.id]);}
- }
+ if(['daily','month-end','month-end-correction','requested_update'].includes(job.kind))await refreshBankForReport();
  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
  const reportDate=job.kind==='requested_update'?job.payload.date:job.kind==='month-end'?new Date(Date.parse(job.payload.window.end)-86400000).toISOString().slice(0,10):job.kind==='month-end-correction'?job.payload.date:undefined;
  if(job.kind==='month-end-correction'){
@@ -104,8 +105,9 @@ try{
   }
  }
  if(message){
- const {reply,bubbles,questionIds,intent,facts,reportContext,analysisRequest}=await planReply({db,owner,auth,message,reportDate,conversationPhase:job.kind==='requested_update'?job.payload.phase||'daily':job.kind,requestedUpdate:job.kind==='requested_update'&&job.payload.ownerRequested===true,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
+ const {reply,bubbles,questionIds,intent,facts,reportContext,analysisRequest,sourceVersion}=await planReply({db,owner,auth,message,reportDate,refreshForReport:refreshBankForReport,conversationPhase:job.kind==='requested_update'?job.payload.phase||'daily':job.kind,requestedUpdate:job.kind==='requested_update'&&job.payload.ownerRequested===true,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
  if(['inbound_text','requested_update'].includes(job.kind)){
+ owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];if(Number(owner.version)!==sourceVersion)throw Error('stale_version');
  const committed=await commitReply({db,ledger,owner,messageId:job.payload.messageId,key:'reply:'+job.key,reply,bubbles,questionIds,intent,reportContext,analysisRequest});
  if(committed?.saved&&['answer_question','annotate_transaction','annotate_transactions','acknowledge_event','acknowledge_events','save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis','save_reimbursement_rule'].includes(intent?.type)){
   try{await refreshCommittedTextReply({db,auth,ownerId:owner.id,messageId:job.payload.messageId,message,intent,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});}

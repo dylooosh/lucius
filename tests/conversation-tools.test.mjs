@@ -28,6 +28,14 @@ test('On-demand updates use the daily fact contract and retain the saved regular
  await commitReply({db,owner,messageId:null,key:'reply:requested-report',...plan});const payload=(await db.query('SELECT payload FROM outbox')).rows[0].payload;assert.equal(payload.ledgerVersion,0);assert.equal(payload.reportContext.ownerRequested,true);assert.equal((await db.query('SELECT settings FROM owners')).rows[0].settings.reportSchedule.everyDays,2);assert.equal((await db.query('SELECT count(*) FROM jobs')).rows[0].count,0);
  }finally{await db.close();}
 });
+test('An on-demand update refreshes bank data through its trusted host hook and returns the refreshed ledger version for delivery',async()=>{
+ const db=await fixture();try{const owner=(await db.query('SELECT * FROM owners')).rows[0];let calls=0,refreshes=0;
+ const plan=await planReply({db,owner,message:'Give me a fresh update',refreshForReport:async()=>{refreshes++;await db.query("UPDATE owners SET version=version+1 WHERE id='owner'");},infer:async()=>response(++calls===1?{bubbles:[],question_ids:[],intent_json:JSON.stringify({type:'request_update',date:'2026-11-30'})}:{bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{postedConsumed}} used, with {{calendar}} elapsed.'],question_ids:[],intent_json:null})});
+ assert.equal(refreshes,1);assert.equal(plan.sourceVersion,1);assert.equal(plan.reportContext.ownerRequested,true);
+ await assert.rejects(commitReply({db,owner,messageId:null,key:'reply:old-owner',...plan}),/stale_version/);
+ await commitReply({db,owner:(await db.query('SELECT * FROM owners')).rows[0],messageId:null,key:'reply:fresh-owner',...plan});assert.equal((await db.query('SELECT payload FROM outbox')).rows[0].payload.ledgerVersion,1);
+ }finally{await db.close();}
+});
 test('Saving and revoking an explicit reimbursement pattern changes canonical classification without rewriting bank records',async()=>{
  const db=await fixture();try{const ledger=new Ledger(db),intent={type:'save_reimbursement_rule',counterparty:'Sample Person',paymentMethod:'zelle',merchantTokens:['Example Market'],effectiveDate:'2026-11-01',confirmed:true};
  await ledger.applyIntent({owner:'owner',messageId:'rule-source',providerKey:'rule-source',channel:'text',content:'Those merchant-note Zelles are reimbursements; use that pattern.',expectedVersion:0,intent,queueAcknowledgement:false});
