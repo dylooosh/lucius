@@ -8,10 +8,22 @@ CREATE SCHEMA codex_bridge AUTHORIZATION lucius_owner;
 SET ROLE lucius_owner;
 CREATE TABLE codex_bridge.routes(code text PRIMARY KEY CHECK(code ~ '^[A-F0-9]{8}$'),project text NOT NULL CHECK(length(project) BETWEEN 1 AND 80),title text CHECK(length(title)<=200),description text CHECK(length(description)<=600),updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE codex_bridge.commands(id text PRIMARY KEY,code text NOT NULL REFERENCES codex_bridge.routes(code),body text NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),receipt text CHECK(length(receipt)<=700),state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','leased','done','uncertain')),lease text,lease_until timestamptz,created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS codex_bridge.results(command_id text PRIMARY KEY REFERENCES codex_bridge.commands(id),event_id text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
 CREATE FUNCTION codex_bridge.exchange(e jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,codex_bridge,pg_temp AS $$
 DECLARE op text:=e->>'op'; r record; output jsonb:='[]'; own text; title text; notice text; duplicate boolean;
 BEGIN
  IF jsonb_typeof(e)<>'object' OR length(e::text)>8192 THEN RAISE EXCEPTION 'invalid_request'; END IF;
+ IF op='event' AND e->>'kind'='result' THEN
+  IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'route') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'command') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'createdAt') IS DISTINCT FROM 'number' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','route','kind','project','createdAt','command','text')) OR NOT(e ?& ARRAY['id','route','kind','project','createdAt','command','text']) OR jsonb_typeof(e->'text') IS DISTINCT FROM 'string' OR length(e->>'text') NOT BETWEEN 1 AND 5500 OR (e->>'id') !~ '^[a-f0-9]{64}$' OR (e->>'route') !~ '^[A-F0-9]{8}$' OR abs(extract(epoch from now())-(e->>'createdAt')::numeric)>960 THEN RAISE EXCEPTION 'invalid_result'; END IF;
+  SELECT c.*,t.title,t.project INTO r FROM commands c JOIN routes t ON t.code=c.code WHERE c.id=e->>'command' AND c.code=e->>'route' AND c.state='done' AND c.created_at>now()-interval '24 hours';
+  IF NOT FOUND THEN RAISE EXCEPTION 'unbound_result'; END IF;
+  INSERT INTO results(command_id,event_id) VALUES(r.id,e->>'id') ON CONFLICT DO NOTHING;
+  IF NOT FOUND THEN RETURN jsonb_build_object('accepted',true,'duplicate',true); END IF;
+  SELECT id INTO STRICT own FROM public.owners;
+  notice:='Codex — '||COALESCE(r.title,r.project)||E':\n'||(e->>'text');
+  INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-result:'||r.id,'text',jsonb_build_object('bubbles',to_jsonb(regexp_split_to_array(notice,E'\n[[:space:]]*\n')),'operational',true,'codexAttention',jsonb_build_object('kind',CASE WHEN position('?' IN e->>'text')>0 THEN 'question' ELSE 'result' END,'route',r.code,'command',r.id)));
+  RETURN jsonb_build_object('accepted',true);
+ END IF;
  IF op='event' THEN
   IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'route') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'kind') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'project') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'createdAt') IS DISTINCT FROM 'number' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','route','kind','project','createdAt')) OR (e->>'id') !~ '^[a-f0-9]{64}$' OR (e->>'route') !~ '^[A-F0-9]{8}$' OR (e->>'kind') NOT IN ('approval','question','register','test') OR (e->>'project') !~ '^[[:alnum:] ._-]{1,80}$' OR abs(extract(epoch from now())-(e->>'createdAt')::numeric)>960 OR NOT(e ?& ARRAY['id','route','kind','project','createdAt']) THEN RAISE EXCEPTION 'invalid_event'; END IF;
   PERFORM pg_advisory_xact_lock(719349);

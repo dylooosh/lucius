@@ -20,7 +20,21 @@ class Client(unittest.TestCase):
   def run(*a,**kw):raise subprocess.TimeoutExpired('codex',25)
   self.assertEqual(m.forward(self.db,self.cmd(),run),'uncertain');self.assertEqual(m.forward(self.db,self.cmd(),lambda *a,**kw:self.fail('must not replay')),'uncertain')
  def test_crash_checkpoint_is_not_replayed(self):
-  self.db.execute("INSERT INTO inbox VALUES(?,'executing',?)",(MID,self.code));self.db.commit();self.assertEqual(m.forward(self.db,self.cmd(),lambda *a,**kw:self.fail('must not replay')),'uncertain')
+  self.db.execute("INSERT INTO inbox(id,state,route) VALUES(?,'executing',?)",(MID,self.code));self.db.commit();self.assertEqual(m.forward(self.db,self.cmd(),lambda *a,**kw:self.fail('must not replay')),'uncertain')
  def test_hook_stores_metadata_not_commands(self):
   e={'hook_event_name':'PermissionRequest','session_id':THREAD,'turn_id':'turn','cwd':'/private/Fixture Project','tool_name':'Bash','tool_input':{'command':'TOP SECRET'}};m.receive(e,self.db);body=self.db.execute('SELECT body FROM events').fetchone()[0];self.assertNotIn('TOP SECRET',body);self.assertNotIn('/private',body);e['hook_event_name']='PostToolUse';m.receive(e,self.db);self.assertEqual(self.db.execute('SELECT state FROM events').fetchone()[0],'resolved')
+class ReplyTracking(unittest.TestCase):
+ def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.db=m.connect(Path(self.tmp.name));self.code=m.register(self.db,THREAD,'/private/Fixture Project')
+ def tearDown(self):self.db.close();self.tmp.cleanup()
+ def event(self,name,**kw):return dict({'hook_event_name':name,'session_id':THREAD,'cwd':'/private/Fixture Project','turn_id':'phone-turn'},**kw)
+ def test_prompt_and_reply_bound_without_boilerplate(self):
+  c={'id':MID,'route':self.code,'body':'have codex start email notifications','lease':MID};seen=[]
+  def run(args,**kw):seen.append(args);return subprocess.CompletedProcess(args,0,'','')
+  self.assertEqual(m.forward(self.db,c,run),'queued');prompt=seen[0][seen[0].index('--message')+1];self.assertEqual(prompt,'start email notifications');self.assertNotIn('permission-policy',prompt)
+  m.receive(self.event('UserPromptSubmit',prompt=prompt),self.db);m.receive(self.event('Stop',last_assistant_message='May I deploy and authorize mail? After approval I will send one test without starting a run.'),self.db)
+  rows=self.db.execute("SELECT body FROM events WHERE kind='result'").fetchall();self.assertEqual(len(rows),1);payload=json.loads(rows[0][0]);self.assertEqual(payload['command'],MID);self.assertIn('May I deploy',payload['text']);m.receive(self.event('Stop',last_assistant_message='duplicate'),self.db);self.assertEqual(self.db.execute("SELECT count(*) FROM events WHERE kind='result'").fetchone()[0],1)
+ def test_unrelated_turn_not_mirrored(self):
+  m.receive(self.event('Stop',last_assistant_message='Unrelated private work completed.'),self.db);self.assertEqual(self.db.execute("SELECT count(*) FROM events WHERE kind='result'").fetchone()[0],0)
+ def test_sensitive_values_not_forwarded(self):
+  self.assertNotIn('sk-',m.safe_response('API key: sk-abcdefghijklmnopqrstuv'));self.assertNotIn('1234567890123456',m.safe_response('Card 1234567890123456'));self.assertLess(len(m.safe_response('漢'*6000).encode()),5100)
 if __name__=='__main__':unittest.main()

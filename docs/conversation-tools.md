@@ -58,3 +58,14 @@ The backend permits sending only to a uniquely named destination or a single exp
 A short generated acknowledgement is stored on the command, then released only after the local Codex CLI accepts it into the target queue. It never proves task completion. The restricted notification account gets no additional privileges for this feature. Already queued/running work and permission approvals remain controlled in Codex; conversational cancellation applies only to an unsent clarification.
 
 For a fresh bridge install, apply `extensions/codex-bridge/bridge.sql` followed by `conversation.sql` before enabling either bridge feature. Existing installations apply the conversation schema change and replace the bridge functions from the reviewed source.
+
+
+### Answers back to the phone
+
+Phone-originated instructions are queued as clean task text. Destination confirmations and transport IDs stay in internal records; they are not appended to the Codex user prompt. Ordinary chat policies and approval controls remain unchanged.
+
+A synchronous, reviewed `UserPromptSubmit` hook matches the exact queued prompt hash to its Codex turn. The `Stop` hook forwards a response only when that turn belongs to a phone-originated command, including questions followed by explanatory sentences. Unrelated chat responses are not mirrored. Known credential/private-key patterns are withheld, card-number patterns are redacted, and oversized replies point back to Codex. This filtering is defensive and is not a guarantee that arbitrary generated text contains no sensitive data.
+
+The typed result event must refer to an existing accepted phone command and its registered route. Each command gets at most one stored result. Result delivery uses the same fixed owner destination, quiet hours and duplicate-protected outbox. Permission questions are notifications, not approvals: a phone instruction may direct project work, but the bridge never invokes permission-decision APIs or clicks OAuth consent. Replies to mirrored questions retain chat attribution and go through the conversational destination check.
+
+Apply `results.sql` on existing installations before enabling answer forwarding. Review/trust the additional `UserPromptSubmit` hook in Codex; an untrusted hook cannot establish the prompt-to-turn link.

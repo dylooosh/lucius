@@ -54,7 +54,7 @@ export async function handleCodexConversation({db,owner,messageId,message,auth,i
   if(needsStandaloneInstruction&&request)await tx.query('DELETE FROM codex_bridge.pending WHERE owner_id=$1',[owner.id]);
   if(p.action==='send'){
    if(!(await tx.query("SELECT code FROM codex_bridge.routes WHERE code=$1 AND updated_at>now()-interval '24 hours'",[route])).rows.length)throw Error('expired_codex_destination');
-   const body=request?message:task+'\n\nOwner clarification: '+message;
+   const body=task;
    if(body.length>4000)throw Error('codex_instruction_too_long');
    await tx.query('INSERT INTO codex_bridge.commands(id,code,body,receipt) VALUES($1,$2,$3,$4)',[messageId,route,body,text]);
    await tx.query('DELETE FROM codex_bridge.pending WHERE owner_id=$1',[owner.id]);
