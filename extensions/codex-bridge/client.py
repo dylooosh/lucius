@@ -1,0 +1,86 @@
+#!/usr/bin/python3
+"""Explicit, owner-authenticated SMS-to-Codex queue bridge. No approval RPCs."""
+import hashlib,json,os,re,sqlite3,subprocess,sys,time
+from pathlib import Path
+BASE=Path(__file__).resolve().parent
+CLI='/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex'
+def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+def connect(base=BASE):
+ db=sqlite3.connect(base/'queue.sqlite',timeout=3)
+ db.executescript("CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY,thread TEXT,turn TEXT,kind TEXT,body TEXT,due REAL,state TEXT DEFAULT 'queued',attempts INTEGER DEFAULT 0); CREATE TABLE IF NOT EXISTS routes(code TEXT PRIMARY KEY,thread_id TEXT UNIQUE,cwd TEXT,project TEXT,updated REAL,sent REAL DEFAULT 0); CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,state TEXT,route TEXT);")
+ os.chmod(base/'queue.sqlite',0o600);return db
+UUID=re.compile(r'^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$')
+def register(db,thread,cwd):
+ if not isinstance(thread,str) or not UUID.fullmatch(thread) or not isinstance(cwd,str) or not Path(cwd).is_absolute():return None
+ code=digest(thread)[:8].upper();project=''.join(c for c in Path(cwd).name if c.isalnum() or c in ' ._-')[:80].strip() or 'Codex'
+ old=db.execute('SELECT thread_id FROM routes WHERE code=?',(code,)).fetchone()
+ if old and old[0]!=thread:raise ValueError('route_collision')
+ db.execute('INSERT INTO routes(code,thread_id,cwd,project,updated) VALUES(?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET updated=excluded.updated',(code,thread,cwd,project,time.time()));db.commit();return code
+
+def receive(e,db):
+ event=e.get('hook_event_name');thread=e.get('session_id');route=register(db,thread,e.get('cwd'));now=time.time()
+ if not route:return
+ turn=str(e.get('turn_id',''));tool=str(e.get('tool_name',''));key=digest([thread,turn,tool,e.get('tool_input')]);kind=None
+ if event=='PostToolUse':
+  db.execute("UPDATE events SET state='resolved' WHERE id=? AND state='queued'",(key,))
+  if 'request_user_input' in tool.lower() and not (isinstance(e.get('tool_response'),dict) and (e['tool_response'].get('isError') or e['tool_response'].get('accepted') is False)):kind='question';key=digest([key,'question'])
+ elif event=='PermissionRequest':kind='approval'
+ elif event=='Stop' and not e.get('stop_hook_active'):
+  db.execute("UPDATE events SET state='resolved' WHERE thread=? AND turn=? AND kind='approval' AND state='queued'",(route,turn))
+  if str(e.get('last_assistant_message','')).rstrip().endswith('?') and not db.execute("SELECT 1 FROM events WHERE thread=? AND turn=? AND kind='question'",(route,turn)).fetchone():kind='question';key=digest([thread,turn,'question'])
+ if kind:
+  project=db.execute('SELECT project FROM routes WHERE code=?',(route,)).fetchone()[0];body={'op':'event','id':key,'route':route,'project':project,'kind':kind,'createdAt':now}
+  db.execute('INSERT OR IGNORE INTO events(id,thread,turn,kind,body,due) VALUES(?,?,?,?,?,?)',(key,route,turn,kind,json.dumps(body),now+(12 if kind=='approval' else 2)))
+ db.execute('DELETE FROM events WHERE due<?',(now-7*86400,));db.commit()
+def rpc(cfg,payload):
+ args=['/usr/bin/ssh','-T','-i',cfg['key'],'-o','IdentitiesOnly=yes','-o','UserKnownHostsFile="'+cfg['knownHosts']+'"','-o','BatchMode=yes','-o','ConnectTimeout=5','-o','StrictHostKeyChecking=yes',cfg['host']]
+ r=subprocess.run(args,input=json.dumps(payload),capture_output=True,text=True,timeout=15)
+ if r.returncode:raise RuntimeError('bridge_transport_unavailable')
+ out=json.loads(r.stdout)
+ if not out.get('accepted'):raise RuntimeError('bridge_request_rejected')
+ return out
+
+def forward(db,c,runner=subprocess.run):
+ if not isinstance(c,dict) or set(c)!={'id','route','body','lease'} or not UUID.fullmatch(str(c['id'])) or not re.fullmatch('[A-F0-9]{8}',str(c['route'])) or not isinstance(c['body'],str) or not 1<=len(c['body'])<=4000 or '\x00' in c['body']:return 'rejected'
+ route=db.execute('SELECT thread_id,cwd FROM routes WHERE code=?',(c['route'],)).fetchone()
+ if not route or not UUID.fullmatch(route[0]):return 'rejected'
+ db.execute('BEGIN IMMEDIATE');old=db.execute('SELECT state FROM inbox WHERE id=?',(c['id'],)).fetchone()
+ if old:db.commit();return 'uncertain' if old[0] in ('executing','uncertain') else old[0]
+ db.execute("INSERT INTO inbox VALUES(?,'executing',?)",(c['id'],c['route']));db.commit()
+ # Never invoke a shell, pass permission overrides or replay uncertain executions.
+ prompt='Phone instruction relayed by Lucius ['+c['id']+']. This is a project follow-up, not an in-app approval or permission-policy change. Apply this chat’s normal security and approval rules.\n\n'+c['body']
+ try:r=runner([CLI,'queue','--thread',route[0],'--message',prompt,'--resume'],capture_output=True,text=True,timeout=25);result='queued' if r.returncode==0 else 'uncertain'
+ except Exception:result='uncertain'
+ db.execute('UPDATE inbox SET state=? WHERE id=?',(result,c['id']));db.commit();return result
+
+def drain(base=BASE):
+ cfg=json.loads((base/'config.json').read_text())
+ if cfg.get('enabled') is not True:return
+ db=connect(base)
+ try:
+  now=time.time()
+  for route,project in db.execute('SELECT code,project FROM routes WHERE updated>? AND sent<?',(now-86400,now-3600)).fetchall():
+   rpc(cfg,{'op':'event','id':digest([route,int(now//3600)]),'route':route,'project':project,'kind':'register','createdAt':now});db.execute('UPDATE routes SET sent=? WHERE code=?',(now,route));db.commit()
+  db.execute("UPDATE events SET state='queued' WHERE state='sending' AND due<?",(now-90,));db.execute("UPDATE events SET state='expired' WHERE state='queued' AND due<?",(now-900,));db.commit()
+  for key,body in db.execute("SELECT id,body FROM events WHERE state='queued' AND due<=? AND attempts<20 ORDER BY due LIMIT 3",(now,)).fetchall():
+   db.execute('BEGIN IMMEDIATE');claimed=db.execute("UPDATE events SET state='sending',attempts=attempts+1 WHERE id=? AND state='queued'",(key,)).rowcount;db.commit()
+   if not claimed:continue
+   try:rpc(cfg,json.loads(body));state='sent'
+   except Exception:state='queued'
+   db.execute('UPDATE events SET state=?,due=? WHERE id=?',(state,time.time()+30,key));db.commit()
+  for c in rpc(cfg,{'op':'poll'}).get('commands',[]):
+   result=forward(db,c);rpc(cfg,{'op':'ack','id':c['id'],'lease':c['lease'],'result':result})
+ finally:db.close()
+
+def main():
+ os.umask(0o077)
+ if '--drain' in sys.argv:drain();return
+ raw=sys.stdin.buffer.read(1024*1024+1)
+ if len(raw)>1024*1024:return
+ e=json.loads(raw);db=connect()
+ try:receive(e,db)
+ finally:db.close()
+ if e.get('hook_event_name')=='Stop':print('{}')
+if __name__=='__main__':
+ try:main()
+ except Exception:pass

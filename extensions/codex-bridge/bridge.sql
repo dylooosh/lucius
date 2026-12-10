@@ -1,0 +1,77 @@
+BEGIN;
+CREATE ROLE "lucius-notify" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+ALTER ROLE "lucius-notify" CONNECTION LIMIT 2;
+ALTER ROLE "lucius-notify" SET statement_timeout='5s';
+ALTER ROLE "lucius-notify" SET lock_timeout='1s';
+GRANT CONNECT ON DATABASE lucius TO "lucius-notify";
+CREATE SCHEMA codex_bridge AUTHORIZATION lucius_owner;
+SET ROLE lucius_owner;
+CREATE TABLE codex_bridge.routes(code text PRIMARY KEY CHECK(code ~ '^[A-F0-9]{8}$'),project text NOT NULL CHECK(length(project) BETWEEN 1 AND 80),updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE codex_bridge.commands(id text PRIMARY KEY,code text NOT NULL REFERENCES codex_bridge.routes(code),body text NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','leased','done','uncertain')),lease text,lease_until timestamptz,created_at timestamptz NOT NULL DEFAULT now());
+CREATE FUNCTION codex_bridge.exchange(e jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,codex_bridge,pg_temp AS $$
+DECLARE op text:=e->>'op'; r record; output jsonb:='[]'; own text; title text; notice text; duplicate boolean;
+BEGIN
+ IF jsonb_typeof(e)<>'object' OR length(e::text)>8192 THEN RAISE EXCEPTION 'invalid_request'; END IF;
+ IF op='event' THEN
+  IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'route') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'kind') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'project') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'createdAt') IS DISTINCT FROM 'number' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','route','kind','project','createdAt')) OR (e->>'id') !~ '^[a-f0-9]{64}$' OR (e->>'route') !~ '^[A-F0-9]{8}$' OR (e->>'kind') NOT IN ('approval','question','register','test') OR (e->>'project') !~ '^[[:alnum:] ._-]{1,80}$' OR abs(extract(epoch from now())-(e->>'createdAt')::numeric)>960 OR NOT(e ?& ARRAY['id','route','kind','project','createdAt']) THEN RAISE EXCEPTION 'invalid_event'; END IF;
+  PERFORM pg_advisory_xact_lock(719349);
+  SELECT id INTO STRICT own FROM public.owners;
+  IF NOT EXISTS(SELECT FROM routes WHERE code=e->>'route') AND (SELECT count(*) FROM routes)>=100 THEN RAISE EXCEPTION 'route_capacity'; END IF;
+  INSERT INTO routes(code,project) VALUES(e->>'route',e->>'project') ON CONFLICT(code) DO UPDATE SET project=excluded.project,updated_at=now();
+  IF e->>'kind'='register' THEN RETURN jsonb_build_object('accepted',true); END IF;
+  SELECT EXISTS(SELECT FROM public.outbox WHERE owner_id=own AND (key='operational:codex-attention:'||(e->>'id') OR (payload->'codexAttention'->>'route'=e->>'route' AND payload->'codexAttention'->>'kind'=e->>'kind' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-300))) INTO duplicate;
+  IF NOT duplicate AND (SELECT count(*) FROM public.outbox WHERE owner_id=own AND payload ? 'codexAttention' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-60)<10 THEN
+   notice:=CASE e->>'kind' WHEN 'approval' THEN 'Codex raised an approval request in '||(e->>'project')||'. Review approvals in Codex.' WHEN 'question' THEN 'Codex has a question in '||(e->>'project')||'.' ELSE '[setup test] The restricted Codex text bridge is ready.' END;
+   notice:=notice||E'\n\nFor instructions, text: codex '||(e->>'route')||': your message';
+   INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-attention:'||(e->>'id'),'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true,'codexAttention',jsonb_build_object('route',e->>'route','kind',e->>'kind','createdAt',(e->>'createdAt')::numeric)));
+  END IF;
+  RETURN jsonb_build_object('accepted',true,'duplicate',duplicate);
+ ELSIF op='poll' THEN
+  IF e<>jsonb_build_object('op','poll') THEN RAISE EXCEPTION 'invalid_poll'; END IF;
+  FOR r IN SELECT * FROM commands WHERE (state='queued' OR (state='leased' AND lease_until<now())) AND created_at>now()-interval '1 hour' ORDER BY created_at LIMIT 3 FOR UPDATE SKIP LOCKED LOOP
+   UPDATE commands SET state='leased',lease=gen_random_uuid()::text,lease_until=now()+interval '90 seconds' WHERE id=r.id RETURNING * INTO r;
+   output:=output||jsonb_build_array(jsonb_build_object('id',r.id,'route',r.code,'body',r.body,'lease',r.lease));
+  END LOOP;
+  RETURN jsonb_build_object('accepted',true,'commands',output);
+ ELSIF op='ack' THEN
+  IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'lease') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'result') IS DISTINCT FROM 'string' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','lease','result')) OR (e->>'result') NOT IN ('queued','uncertain','rejected') OR NOT(e ?& ARRAY['id','lease','result']) THEN RAISE EXCEPTION 'invalid_ack'; END IF;
+  SELECT c.*,t.project INTO r FROM commands c JOIN routes t ON t.code=c.code WHERE c.id=e->>'id' AND c.lease=e->>'lease' FOR UPDATE OF c;
+  IF NOT FOUND THEN RAISE EXCEPTION 'invalid_lease'; END IF;
+  IF r.state<>'leased' THEN RETURN jsonb_build_object('accepted',true); END IF;
+  UPDATE commands SET state=CASE WHEN e->>'result'='queued' THEN 'done' ELSE 'uncertain' END,lease_until=NULL WHERE id=r.id;
+  SELECT id INTO STRICT own FROM public.owners;
+  notice:=CASE e->>'result' WHEN 'queued' THEN 'Your instructions are queued for Codex in '||r.project||'.' WHEN 'rejected' THEN 'I couldn’t route that instruction. Open the intended Codex chat to continue.' ELSE 'I couldn’t confirm whether Codex received that instruction. Please check the chat before sending it again.' END;
+  INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-command:'||r.id,'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true)) ON CONFLICT DO NOTHING;
+  RETURN jsonb_build_object('accepted',true);
+ END IF;
+ RAISE EXCEPTION 'unsupported_operation';
+END $$;
+CREATE FUNCTION codex_bridge.receive_message(mid text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,codex_bridge,pg_temp AS $$
+DECLARE m record; parts text[]; target record; notice text; listings text;
+BEGIN
+ SELECT * INTO m FROM public.messages WHERE id=mid AND direction='inbound' AND channel='text' AND provider_key LIKE 'linq:%' AND created_at>now()-interval '15 minutes';
+ IF NOT FOUND OR m.content !~* '^codex\M' THEN RETURN false; END IF;
+ IF m.content ~* '^codex\s+list\s*$' THEN
+  SELECT string_agg(project||' — '||code,E'\n' ORDER BY project) INTO listings FROM routes WHERE updated_at>now()-interval '24 hours';notice:=COALESCE(listings,'No active Codex destinations yet. Open the intended chat to register it.');
+ ELSE
+  parts:=regexp_match(m.content,'^codex\s+([A-Fa-f0-9]{8})\s*:\s*([^[:space:]][\s\S]*)$','i');
+  IF parts IS NULL OR length(parts[2])>4000 THEN notice:='Use codex CODE: your instructions, or text codex list. Ordinary messages stay with Lucius.';
+  ELSE
+   SELECT * INTO target FROM routes WHERE code=upper(parts[1]) AND updated_at>now()-interval '24 hours';
+   IF NOT FOUND THEN notice:='That Codex destination is missing or expired. Open the intended chat, then use its current code.';
+   ELSIF parts[2] ~* '^\s*(yes|no|approve|approved|allow|allow once|always allow|deny|reject|grant permission)[.![:space:]]*$' THEN notice:='Approve or deny permissions in Codex itself. You can text ordinary project instructions with the same code.';
+   ELSIF (SELECT count(*) FROM commands WHERE created_at>now()-interval '1 minute')>=10 THEN notice:='Too many Codex instructions arrived at once. Wait a minute before trying again.';
+   ELSE INSERT INTO commands(id,code,body) VALUES(mid,target.code,parts[2]) ON CONFLICT DO NOTHING; RETURN true;
+   END IF;
+  END IF;
+ END IF;
+ INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(m.owner_id,gen_random_uuid()::text,'operational:codex-reply:'||mid,'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true)) ON CONFLICT DO NOTHING;
+ RETURN true;
+END $$;
+REVOKE ALL ON ALL TABLES IN SCHEMA codex_bridge FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA codex_bridge FROM PUBLIC;
+GRANT USAGE ON SCHEMA codex_bridge TO "lucius-notify",lucius;
+GRANT EXECUTE ON FUNCTION codex_bridge.exchange(jsonb) TO "lucius-notify";
+GRANT EXECUTE ON FUNCTION codex_bridge.receive_message(text) TO lucius;
+RESET ROLE;
+COMMIT;

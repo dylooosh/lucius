@@ -6,7 +6,8 @@ export async function ingestLinqEvent(db,event,config){
  return db.transaction(async tx=>{
   const owners=(await tx.query('SELECT id FROM owners FOR UPDATE')).rows;if(owners.length!==1)throw Error('owner_configuration');const owner=owners[0].id;
   const saved=await tx.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content,created_at) VALUES($1,$2,$3,'text','inbound',$4,$5) ON CONFLICT(owner_id,provider_key) DO NOTHING RETURNING id",[owner,randomUUID(),message.key,message.text,message.createdAt]);
-  if(saved.rows.length)await queueInboundJob(tx,{owner,messageId:saved.rows[0].id,providerKey:message.key,chatId:config.chatId,text:message.text,ownerRequestedCalls:config.ownerRequestedCalls});
+  const routed=saved.rows.length&&config.codexBridgeEnabled===true&&(await tx.query('SELECT codex_bridge.receive_message($1) AS handled',[saved.rows[0].id])).rows[0]?.handled===true;
+  if(saved.rows.length&&!routed)await queueInboundJob(tx,{owner,messageId:saved.rows[0].id,providerKey:message.key,chatId:config.chatId,text:message.text,ownerRequestedCalls:config.ownerRequestedCalls});
   return {saved:saved.rows.length===1};
  });
 }

@@ -1,0 +1,23 @@
+import importlib.util,unittest,tempfile,json,subprocess
+from pathlib import Path
+s=importlib.util.spec_from_file_location('client',Path(__file__).with_name('client.py'));m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+THREAD='12345678-1234-1234-1234-123456789abc';MID='abcdef12-1234-1234-1234-123456789abc'
+class Client(unittest.TestCase):
+ def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.db=m.connect(Path(self.tmp.name));self.code=m.register(self.db,THREAD,'/private/Fixture Project')
+ def tearDown(self):self.db.close();self.tmp.cleanup()
+ def cmd(self,**kw):return dict({'id':MID,'route':self.code,'body':'Use sqlite; $(touch /tmp/never-run) is literal text.','lease':MID},**kw)
+ def test_routes_require_uuid(self):self.assertIsNone(m.register(self.db,'project-name','/private/Other'));self.assertIsNone(m.register(self.db,THREAD,'relative'))
+ def test_exact_thread_no_shell(self):
+  seen=[]
+  def run(args,**kw):seen.append((args,kw));return subprocess.CompletedProcess(args,0,'','')
+  self.assertEqual(m.forward(self.db,self.cmd(),run),'queued');args,kw=seen[0];self.assertEqual(args[args.index('--thread')+1],THREAD);self.assertNotIn('shell',kw);self.assertIn('$(touch',args[args.index('--message')+1]);self.assertFalse(any('approval' in x and x.startswith('--') for x in args));self.assertEqual(m.forward(self.db,self.cmd(),run),'queued');self.assertEqual(len(seen),1)
+ def test_no_wrong_route_or_extra_fields(self):
+  for c in [self.cmd(route='DEADBEEF'),self.cmd(id='--help'),dict(self.cmd(),command='shell'),self.cmd(body='\x00')]:self.assertEqual(m.forward(self.db,c,lambda *a,**k:self.fail('must not invoke CLI')),'rejected')
+ def test_uncertain_is_not_replayed(self):
+  def run(*a,**kw):raise subprocess.TimeoutExpired('codex',25)
+  self.assertEqual(m.forward(self.db,self.cmd(),run),'uncertain');self.assertEqual(m.forward(self.db,self.cmd(),lambda *a,**kw:self.fail('must not replay')),'uncertain')
+ def test_crash_checkpoint_is_not_replayed(self):
+  self.db.execute("INSERT INTO inbox VALUES(?,'executing',?)",(MID,self.code));self.db.commit();self.assertEqual(m.forward(self.db,self.cmd(),lambda *a,**kw:self.fail('must not replay')),'uncertain')
+ def test_hook_stores_metadata_not_commands(self):
+  e={'hook_event_name':'PermissionRequest','session_id':THREAD,'turn_id':'turn','cwd':'/private/Fixture Project','tool_name':'Bash','tool_input':{'command':'TOP SECRET'}};m.receive(e,self.db);body=self.db.execute('SELECT body FROM events').fetchone()[0];self.assertNotIn('TOP SECRET',body);self.assertNotIn('/private',body);e['hook_event_name']='PostToolUse';m.receive(e,self.db);self.assertEqual(self.db.execute('SELECT state FROM events').fetchone()[0],'resolved')
+if __name__=='__main__':unittest.main()
