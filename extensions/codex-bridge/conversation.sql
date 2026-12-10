@@ -1,0 +1,10 @@
+BEGIN;
+SET ROLE lucius_owner;
+ALTER TABLE codex_bridge.routes ADD COLUMN IF NOT EXISTS title text CHECK(length(title)<=200), ADD COLUMN IF NOT EXISTS description text CHECK(length(description)<=600);
+ALTER TABLE codex_bridge.commands ADD COLUMN IF NOT EXISTS receipt text CHECK(length(receipt)<=700);
+CREATE TABLE IF NOT EXISTS codex_bridge.pending(owner_id text PRIMARY KEY REFERENCES public.owners(id),source_message text NOT NULL,task text NOT NULL CHECK(length(task)<=4000),candidates jsonb NOT NULL CHECK(jsonb_typeof(candidates)='array'),last_question text NOT NULL CHECK(length(last_question)<=700),expires_at timestamptz NOT NULL,FOREIGN KEY(owner_id,source_message) REFERENCES public.messages(owner_id,id));
+GRANT SELECT ON codex_bridge.routes,codex_bridge.commands TO lucius;
+GRANT INSERT(id,code,body,receipt) ON codex_bridge.commands TO lucius;
+GRANT SELECT,INSERT,UPDATE,DELETE ON codex_bridge.pending TO lucius;
+RESET ROLE;
+COMMIT;

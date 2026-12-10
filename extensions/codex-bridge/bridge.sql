@@ -6,8 +6,8 @@ ALTER ROLE "lucius-notify" SET lock_timeout='1s';
 GRANT CONNECT ON DATABASE lucius TO "lucius-notify";
 CREATE SCHEMA codex_bridge AUTHORIZATION lucius_owner;
 SET ROLE lucius_owner;
-CREATE TABLE codex_bridge.routes(code text PRIMARY KEY CHECK(code ~ '^[A-F0-9]{8}$'),project text NOT NULL CHECK(length(project) BETWEEN 1 AND 80),updated_at timestamptz NOT NULL DEFAULT now());
-CREATE TABLE codex_bridge.commands(id text PRIMARY KEY,code text NOT NULL REFERENCES codex_bridge.routes(code),body text NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','leased','done','uncertain')),lease text,lease_until timestamptz,created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE codex_bridge.routes(code text PRIMARY KEY CHECK(code ~ '^[A-F0-9]{8}$'),project text NOT NULL CHECK(length(project) BETWEEN 1 AND 80),title text CHECK(length(title)<=200),description text CHECK(length(description)<=600),updated_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE codex_bridge.commands(id text PRIMARY KEY,code text NOT NULL REFERENCES codex_bridge.routes(code),body text NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),receipt text CHECK(length(receipt)<=700),state text NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','leased','done','uncertain')),lease text,lease_until timestamptz,created_at timestamptz NOT NULL DEFAULT now());
 CREATE FUNCTION codex_bridge.exchange(e jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,codex_bridge,pg_temp AS $$
 DECLARE op text:=e->>'op'; r record; output jsonb:='[]'; own text; title text; notice text; duplicate boolean;
 BEGIN
@@ -22,7 +22,7 @@ BEGIN
   SELECT EXISTS(SELECT FROM public.outbox WHERE owner_id=own AND (key='operational:codex-attention:'||(e->>'id') OR (payload->'codexAttention'->>'route'=e->>'route' AND payload->'codexAttention'->>'kind'=e->>'kind' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-300))) INTO duplicate;
   IF NOT duplicate AND (SELECT count(*) FROM public.outbox WHERE owner_id=own AND payload ? 'codexAttention' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-60)<10 THEN
    notice:=CASE e->>'kind' WHEN 'approval' THEN 'Codex raised an approval request in '||(e->>'project')||'. Review approvals in Codex.' WHEN 'question' THEN 'Codex has a question in '||(e->>'project')||'.' ELSE '[setup test] The restricted Codex text bridge is ready.' END;
-   notice:=notice||E'\n\nFor instructions, text: codex '||(e->>'route')||': your message';
+   notice:=notice||' You can tell me what you want Codex to do and name the project.';
    INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-attention:'||(e->>'id'),'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true,'codexAttention',jsonb_build_object('route',e->>'route','kind',e->>'kind','createdAt',(e->>'createdAt')::numeric)));
   END IF;
   RETURN jsonb_build_object('accepted',true,'duplicate',duplicate);
@@ -40,7 +40,7 @@ BEGIN
   IF r.state<>'leased' THEN RETURN jsonb_build_object('accepted',true); END IF;
   UPDATE commands SET state=CASE WHEN e->>'result'='queued' THEN 'done' ELSE 'uncertain' END,lease_until=NULL WHERE id=r.id;
   SELECT id INTO STRICT own FROM public.owners;
-  notice:=CASE e->>'result' WHEN 'queued' THEN 'Your instructions are queued for Codex in '||r.project||'.' WHEN 'rejected' THEN 'I couldn’t route that instruction. Open the intended Codex chat to continue.' ELSE 'I couldn’t confirm whether Codex received that instruction. Please check the chat before sending it again.' END;
+  notice:=CASE e->>'result' WHEN 'queued' THEN COALESCE(r.receipt,'Your instructions are queued for Codex in '||r.project||'.') WHEN 'rejected' THEN 'I couldn’t route that instruction. Open the intended Codex chat to continue.' ELSE 'I couldn’t confirm whether Codex received that instruction. Please check the chat before sending it again.' END;
   INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-command:'||r.id,'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true)) ON CONFLICT DO NOTHING;
   RETURN jsonb_build_object('accepted',true);
  END IF;
@@ -50,9 +50,9 @@ CREATE FUNCTION codex_bridge.receive_message(mid text) RETURNS boolean LANGUAGE 
 DECLARE m record; parts text[]; target record; notice text; listings text;
 BEGIN
  SELECT * INTO m FROM public.messages WHERE id=mid AND direction='inbound' AND channel='text' AND provider_key LIKE 'linq:%' AND created_at>now()-interval '15 minutes';
- IF NOT FOUND OR m.content !~* '^codex\M' THEN RETURN false; END IF;
+ IF NOT FOUND OR m.content !~* '^codex\s+(list\s*$|[A-Fa-f0-9]{8}\s*:)' THEN RETURN false; END IF;
  IF m.content ~* '^codex\s+list\s*$' THEN
-  SELECT string_agg(project||' — '||code,E'\n' ORDER BY project) INTO listings FROM routes WHERE updated_at>now()-interval '24 hours';notice:=COALESCE(listings,'No active Codex destinations yet. Open the intended chat to register it.');
+  SELECT string_agg(COALESCE(title,project)||CASE WHEN description IS NOT NULL THEN ': '||description ELSE '' END,E'\n\n' ORDER BY project) INTO listings FROM routes WHERE updated_at>now()-interval '24 hours';notice:=COALESCE(listings,'No active Codex destinations yet. Open the intended chat to register it.');
  ELSE
   parts:=regexp_match(m.content,'^codex\s+([A-Fa-f0-9]{8})\s*:\s*([^[:space:]][\s\S]*)$','i');
   IF parts IS NULL OR length(parts[2])>4000 THEN notice:='Use codex CODE: your instructions, or text codex list. Ordinary messages stay with Lucius.';

@@ -47,3 +47,14 @@ Use a dedicated system account and forced-command SSH key with forwarding/TTY di
 Inbound commands have IDs and expiring leases. A durable local checkpoint precedes the Codex CLI call; uncertain executions are not retried. Receipts say instructions are queued, not executed. Notifications use the existing protected outbox, quiet hours, fixed recipient and duplicate suppression. A restricted server delivery timer does not depend on GPT. Local code and keys are owner-only in Application Support. No external inbound Mac endpoint is created.
 
 Residual limits: the Mac must be awake/online; supported hooks do not capture every browser prompt; messages can remain queued behind in-app decisions; phone/account compromise remains a source-authentication risk; a compromised local user account can already invoke Codex directly. This is not a claim of perfect security or proof against host compromise.
+
+
+### Conversational destinations
+
+With `codexConversationEnabled`, an explicit request to tell/ask Codex is handled by a focused routing planner. It receives only the current owner message, the pending task and registered chat metadata, never financial history or model tools. The original instruction stays durable while Lucius asks for a destination. Clarifications expire after 30 minutes. Unrelated financial messages remain ordinary Lucius input.
+
+The backend permits sending only to a uniquely named destination or a single explicitly named chat the owner confirmed. Duplicate projects require chat-level disambiguation. Internal route codes remain internal. A candidate without a question that identifies it cannot be confirmed by a bare yes. Negative and hypothetical requests do not authorize dispatch. Chat descriptions are registry snapshots, not live transcript access or proof every project is registered.
+
+A short generated acknowledgement is stored on the command, then released only after the local Codex CLI accepts it into the target queue. It never proves task completion. The restricted notification account gets no additional privileges for this feature. Already queued/running work and permission approvals remain controlled in Codex; conversational cancellation applies only to an unsent clarification.
+
+For a fresh bridge install, apply `extensions/codex-bridge/bridge.sql` followed by `conversation.sql` before enabling either bridge feature. Existing installations apply the conversation schema change and replace the bridge functions from the reviewed source.

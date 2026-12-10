@@ -1,3 +1,4 @@
+import{handleCodexConversation}from'../packages/codex-conversation.mjs';
 import{generateReminderWording}from'../packages/reminder-wording.mjs';
 import{guardReportVersion}from'../packages/report-delivery.mjs';
 import{recoverWorkerConflict,workerFailureCode}from'../packages/worker-recovery.mjs';
@@ -105,6 +106,7 @@ try{
    if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
   }
  }
+ if(message&&job.kind==='inbound_text'&&config.codexConversationEnabled===true){const routed=await handleCodexConversation({db,owner,messageId:job.payload.messageId,message,auth});if(routed.handled){await ledger.finish(job);message=null;}}
  if(message){
  const {reply,bubbles,questionIds,intent,facts,reportContext,analysisRequest,sourceVersion}=await planReply({db,owner,auth,message,reportDate,refreshForReport:refreshBankForReport,conversationPhase:job.kind==='requested_update'?job.payload.phase||'daily':job.kind,requestedUpdate:job.kind==='requested_update'&&job.payload.ownerRequested===true,channelCapabilities:{operationalNotices:config.liveReplies===true,ownerRequestedCalls:config.ownerRequestedCalls,automaticCalls:config.liveCalls,callsTemporarilyPaused:config.callsTemporarilyPaused===true,remindersEnabled:config.remindersEnabled===true}});
  if(['inbound_text','requested_update'].includes(job.kind)){
