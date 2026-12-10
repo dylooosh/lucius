@@ -6,6 +6,9 @@ class Client(unittest.TestCase):
  def setUp(self):self.tmp=tempfile.TemporaryDirectory();self.db=m.connect(Path(self.tmp.name));self.code=m.register(self.db,THREAD,'/private/Fixture Project')
  def tearDown(self):self.db.close();self.tmp.cleanup()
  def cmd(self,**kw):return dict({'id':MID,'route':self.code,'body':'Use sqlite; $(touch /tmp/never-run) is literal text.','lease':MID},**kw)
+ def test_admin_identity_rejected_before_connecting(self):
+  for cfg in [{'host':'ubuntu@example.invalid','key':'/tmp/deployment-key'},{'host':'lucius-notify@example.invalid','key':'/tmp/deployment-key'}]:
+   with self.assertRaisesRegex(RuntimeError,'unsafe_bridge_identity'):m.rpc(cfg,{'op':'poll'})
  def test_routes_require_uuid(self):self.assertIsNone(m.register(self.db,'project-name','/private/Other'));self.assertIsNone(m.register(self.db,THREAD,'relative'))
  def test_exact_thread_no_shell(self):
   seen=[]

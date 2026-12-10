@@ -33,6 +33,9 @@ def receive(e,db):
   db.execute('INSERT OR IGNORE INTO events(id,thread,turn,kind,body,due) VALUES(?,?,?,?,?,?)',(key,route,turn,kind,json.dumps(body),now+(12 if kind=='approval' else 2)))
  db.execute('DELETE FROM events WHERE due<?',(now-7*86400,));db.commit()
 def rpc(cfg,payload):
+ if not re.fullmatch(r'lucius-notify@[A-Za-z0-9.-]+',str(cfg.get('host',''))) or Path(str(cfg.get('key',''))).resolve()!=(BASE/'notification-key').resolve():raise RuntimeError('unsafe_bridge_identity')
+ key_stat=Path(cfg['key']).stat()
+ if Path(cfg['key']).is_symlink() or key_stat.st_uid!=os.getuid() or key_stat.st_mode&0o077:raise RuntimeError('unsafe_bridge_key_permissions')
  args=['/usr/bin/ssh','-T','-i',cfg['key'],'-o','IdentitiesOnly=yes','-o','UserKnownHostsFile="'+cfg['knownHosts']+'"','-o','BatchMode=yes','-o','ConnectTimeout=5','-o','StrictHostKeyChecking=yes',cfg['host']]
  r=subprocess.run(args,input=json.dumps(payload),capture_output=True,text=True,timeout=15)
  if r.returncode:raise RuntimeError('bridge_transport_unavailable')
