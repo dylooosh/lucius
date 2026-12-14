@@ -35,6 +35,23 @@ class ReplyTracking(unittest.TestCase):
   rows=self.db.execute("SELECT body FROM events WHERE kind='result'").fetchall();self.assertEqual(len(rows),1);payload=json.loads(rows[0][0]);self.assertEqual(payload['command'],MID);self.assertIn('May I deploy',payload['text']);m.receive(self.event('Stop',last_assistant_message='duplicate'),self.db);self.assertEqual(self.db.execute("SELECT count(*) FROM events WHERE kind='result'").fetchone()[0],1)
  def test_unrelated_turn_not_mirrored(self):
   m.receive(self.event('Stop',last_assistant_message='Unrelated private work completed.'),self.db);self.assertEqual(self.db.execute("SELECT count(*) FROM events WHERE kind='result'").fetchone()[0],0)
+ def test_project_routing_words_are_not_part_of_the_instruction(self):
+  self.assertEqual(m.clean_instruction('for dataforseo project tell codex yes'),'yes')
+  self.assertEqual(m.clean_instruction('Tell Codex to start email notifications'),'start email notifications')
+ def test_actual_questions_only(self):
+  m.receive(self.event('Stop',last_assistant_message='Private background.\n\nMay I deploy? It will send one test.'),self.db)
+  row=json.loads(self.db.execute("SELECT body FROM events WHERE kind='question'").fetchone()[0])
+  self.assertEqual(row['text'],'May I deploy? It will send one test.')
+  self.assertNotIn('Private background',str(row))
+  event=self.event('PostToolUse',tool_name='request_user_input_async',tool_input={'questions':[{'title':'Which day?', 'options':['Monday','Friday']}],'command':'PRIVATE'})
+  m.receive(event,self.db)
+  text=json.loads(self.db.execute("SELECT body FROM events ORDER BY rowid DESC LIMIT 1").fetchone()[0])['text']
+  self.assertIn('Which day?',text);self.assertIn('Friday',text);self.assertNotIn('PRIVATE',text)
+  self.assertNotIn('secretvalue',m.question_text(self.event('Stop',last_assistant_message='Use token=secretvalue?')))
+ def test_matching_prompt_in_another_project_cannot_capture_reply(self):
+  self.db.execute("INSERT INTO inbox(id,state,route,prompt_hash) VALUES(?,'queued',?,?)",(MID,self.code,m.digest('yes')))
+  m.receive(self.event('UserPromptSubmit',session_id=MID,prompt='yes'),self.db)
+  self.assertIsNone(self.db.execute('SELECT turn_id FROM inbox').fetchone()[0])
  def test_sensitive_values_not_forwarded(self):
   self.assertNotIn('sk-',m.safe_response('API key: sk-abcdefghijklmnopqrstuv'));self.assertNotIn('1234567890123456',m.safe_response('Card 1234567890123456'));self.assertLess(len(m.safe_response('漢'*6000).encode()),5100)
 if __name__=='__main__':unittest.main()

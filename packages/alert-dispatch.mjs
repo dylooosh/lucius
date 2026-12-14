@@ -1,3 +1,4 @@
+import {checkFollowCall} from './followups.mjs';
 import{cashFlowRevision,recheckCashFlowAction}from'./cash-flow-alerts.mjs';
 import {randomUUID} from 'node:crypto';
 import {localDate} from './finance.mjs';
@@ -7,6 +8,7 @@ import {paymentRevision} from './alert-queue.mjs';
 export const alertSourceFresh=facts=>facts.coverage.length>0&&facts.coverage.every(c=>c.initialized&&!c.error&&!c.stale);
 
 export async function checkAlert(db,{owner,job,policy,transactions,forecasts=[],sourceFresh,now=new Date().toISOString(),liveCalls=false,excludeReservation=null}){
+ if(job.payload.follow)return checkFollowCall(db,{owner,job,policy,liveCalls,now,excludeReservation,sourceFresh});
  const event=(await db.query('SELECT * FROM events WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.eventId])).rows[0];
  const question=(await db.query('SELECT * FROM questions WHERE owner_id=$1 AND id=$2 AND event_id=$3',[owner.id,job.question_id,job.payload.eventId])).rows[0];
  const currentTransaction=transactions.find(t=>t.id===job.payload.transactionId);

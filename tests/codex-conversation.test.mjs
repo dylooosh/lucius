@@ -11,3 +11,12 @@ test('A reply to a just-delivered Codex question is held for a named-chat confir
 test('Mixed financial messages cannot be dispatched as an entire Codex instruction',async()=>{const{db,send}=await fixture();try{await assert.rejects(send('Tell Codex to audit Example Project. Also my balance is low.',sendPlan),/unconfirmed_codex_destination/);assert.equal((await db.query('SELECT count(*) FROM codex_bridge.commands')).rows[0].count,0);}finally{await db.close();}});
 
 test('Casual affirmative yessir authorizes only the single explicitly confirmed destination',()=>{const routes=[{code:'A1B2C3D4',project:'Example',title:'Audit script'}];for(const message of ['yessir','yes sir','yes please','sounds good'])assert.equal(selectCodexRoute({message,routes,pending:{candidates:['A1B2C3D4']},proposed:'A1B2C3D4'}),'A1B2C3D4');assert.equal(selectCodexRoute({message:'yessir',routes,pending:{candidates:[]},proposed:'A1B2C3D4'}),null);});
+
+test('An authenticated yes to an actual phone-originated Codex question uses its exact chat without an extra refusal',async()=>{const{db,send}=await fixture();try{await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state) VALUES('owner','permission','operational:phone-question','text',$1,'sent')",[{codexAttention:{kind:'question',route:'A1B2C3D4',command:'12345678-1234-1234-1234-123456789abc'}}]);await db.exec("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner','permission-text','outbound:operational:phone-question:bubble:1','text','outbound','May I deploy the email notification?')");await send('yes',sendPlan);assert.equal((await db.query('SELECT body FROM codex_bridge.commands')).rows[0].body,'yes');}finally{await db.close();}});
+test('A unique abbreviated chat title resolves the pending destination without routing metadata in the task',()=>{const routes=[{code:'A1B2C3D4',project:'Example',title:'Fix scheduler and audit script'}];assert.equal(selectCodexRoute({message:'fix scheduler',routes,pending:{candidates:[]},proposed:'A1B2C3D4'}),'A1B2C3D4');});
+test('A real question event from a desktop chat binds a reply, while another pending route takes priority',()=>{
+ const routes=[{code:'1234ABCD',project:'Example',title:'Fix export'}];
+ const args={routes,attention:{kind:'question',event:'a'.repeat(64),route:'1234ABCD'},message:'yes',proposed:'1234ABCD'};
+ assert.equal(selectCodexRoute(args),'1234ABCD');
+ assert.equal(selectCodexRoute({...args,pending:{candidates:['FFFFEEEE']}}),null);
+});

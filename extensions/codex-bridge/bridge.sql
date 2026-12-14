@@ -25,17 +25,17 @@ BEGIN
   RETURN jsonb_build_object('accepted',true);
  END IF;
  IF op='event' THEN
-  IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'route') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'kind') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'project') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'createdAt') IS DISTINCT FROM 'number' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','route','kind','project','createdAt')) OR (e->>'id') !~ '^[a-f0-9]{64}$' OR (e->>'route') !~ '^[A-F0-9]{8}$' OR (e->>'kind') NOT IN ('approval','question','register','test') OR (e->>'project') !~ '^[[:alnum:] ._-]{1,80}$' OR abs(extract(epoch from now())-(e->>'createdAt')::numeric)>960 OR NOT(e ?& ARRAY['id','route','kind','project','createdAt']) THEN RAISE EXCEPTION 'invalid_event'; END IF;
+  IF jsonb_typeof(e->'id') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'route') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'kind') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'project') IS DISTINCT FROM 'string' OR jsonb_typeof(e->'createdAt') IS DISTINCT FROM 'number' OR EXISTS(SELECT FROM jsonb_object_keys(e) k WHERE k NOT IN ('op','id','route','kind','project','createdAt','text')) OR (e->>'id') !~ '^[a-f0-9]{64}$' OR (e->>'route') !~ '^[A-F0-9]{8}$' OR (e->>'kind') NOT IN ('approval','question','register','test') OR (e->>'project') !~ '^[[:alnum:] ._-]{1,80}$' OR abs(extract(epoch from now())-(e->>'createdAt')::numeric)>960 OR NOT(e ?& ARRAY['id','route','kind','project','createdAt']) THEN RAISE EXCEPTION 'invalid_event'; END IF;
   PERFORM pg_advisory_xact_lock(719349);
   SELECT id INTO STRICT own FROM public.owners;
+  IF e ? 'text' AND (e->>'kind'<>'question' OR jsonb_typeof(e->'text') IS DISTINCT FROM 'string' OR octet_length(trim(e->>'text')) NOT BETWEEN 1 AND 5000) THEN RAISE EXCEPTION 'invalid_question'; END IF;
   IF NOT EXISTS(SELECT FROM routes WHERE code=e->>'route') AND (SELECT count(*) FROM routes)>=100 THEN RAISE EXCEPTION 'route_capacity'; END IF;
   INSERT INTO routes(code,project) VALUES(e->>'route',e->>'project') ON CONFLICT(code) DO UPDATE SET project=excluded.project,updated_at=now();
   IF e->>'kind'='register' THEN RETURN jsonb_build_object('accepted',true); END IF;
-  SELECT EXISTS(SELECT FROM public.outbox WHERE owner_id=own AND (key='operational:codex-attention:'||(e->>'id') OR (payload->'codexAttention'->>'route'=e->>'route' AND payload->'codexAttention'->>'kind'=e->>'kind' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-300))) INTO duplicate;
+  SELECT EXISTS(SELECT FROM public.outbox WHERE owner_id=own AND (key='operational:codex-attention:'||(e->>'id') OR (e->>'kind'<>'question' AND payload->'codexAttention'->>'route'=e->>'route' AND payload->'codexAttention'->>'kind'=e->>'kind' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-300))) INTO duplicate;
   IF NOT duplicate AND (SELECT count(*) FROM public.outbox WHERE owner_id=own AND payload ? 'codexAttention' AND (payload->'codexAttention'->>'createdAt')::numeric>extract(epoch from now())-60)<10 THEN
-   notice:=CASE e->>'kind' WHEN 'approval' THEN 'Codex raised an approval request in '||(e->>'project')||'. Review approvals in Codex.' WHEN 'question' THEN 'Codex has a question in '||(e->>'project')||'.' ELSE '[setup test] The restricted Codex text bridge is ready.' END;
-   notice:=notice||' You can tell me what you want Codex to do and name the project.';
-   INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-attention:'||(e->>'id'),'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true,'codexAttention',jsonb_build_object('route',e->>'route','kind',e->>'kind','createdAt',(e->>'createdAt')::numeric)));
+   notice:=CASE e->>'kind' WHEN 'approval' THEN 'Codex raised an approval request in '||(e->>'project')||'. Review approvals in Codex.' WHEN 'question' THEN 'Codex — '||(e->>'project')||E':\n'||coalesce(e->>'text','Please open this project in Codex to review the question.') ELSE '[setup test] The restricted Codex text bridge is ready.' END;
+   INSERT INTO public.outbox(owner_id,id,key,channel,payload) VALUES(own,gen_random_uuid()::text,'operational:codex-attention:'||(e->>'id'),'text',jsonb_build_object('bubbles',jsonb_build_array(notice),'operational',true,'codexAttention',jsonb_build_object('route',e->>'route','kind',e->>'kind','event',e->>'id','createdAt',(e->>'createdAt')::numeric)));
   END IF;
   RETURN jsonb_build_object('accepted',true,'duplicate',duplicate);
  ELSIF op='poll' THEN
@@ -71,7 +71,6 @@ BEGIN
   ELSE
    SELECT * INTO target FROM routes WHERE code=upper(parts[1]) AND updated_at>now()-interval '24 hours';
    IF NOT FOUND THEN notice:='That Codex destination is missing or expired. Open the intended chat, then use its current code.';
-   ELSIF parts[2] ~* '^\s*(yes|no|approve|approved|allow|allow once|always allow|deny|reject|grant permission)[.![:space:]]*$' THEN notice:='Approve or deny permissions in Codex itself. You can text ordinary project instructions with the same code.';
    ELSIF (SELECT count(*) FROM commands WHERE created_at>now()-interval '1 minute')>=10 THEN notice:='Too many Codex instructions arrived at once. Wait a minute before trying again.';
    ELSE INSERT INTO commands(id,code,body) VALUES(mid,target.code,parts[2]) ON CONFLICT DO NOTHING; RETURN true;
    END IF;

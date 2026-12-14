@@ -1,3 +1,4 @@
+import {tickFollowups,followGuard} from '../packages/followups.mjs';
 import{handleCodexConversation}from'../packages/codex-conversation.mjs';
 import{generateReminderWording}from'../packages/reminder-wording.mjs';
 import{guardReportVersion}from'../packages/report-delivery.mjs';
@@ -127,11 +128,13 @@ try{
  }
  }
  }
+ if(!job)try{await tickFollowups({db,owner,auth,config});}catch(error){console.log(JSON.stringify({followupHeld:error.code||'review_failed'}));}
  const transport={send:async({payload})=>{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
  const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
- const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['reply:%','ack:%','setup:%','operational:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+ const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['follow:%','reply:%','ack:%','setup:%','operational:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  if(row.payload.follow)return followGuard(db,row.owner_id,row.payload.follow);
   if(row.payload.reportContext?.phase==='daily'&&!row.payload.reportContext.ownerRequested&&row.payload.reportContext.date!==localDate(new Date()))return{allowed:false,cancel:true,reason:'expired_daily'};
   const reportGuard=await guardReportVersion(db,row);if(!reportGuard.allowed)return reportGuard;
   if(row.payload.reportContext&&!row.payload.reportContext.ownerRequested&&alertQuietTime(new Date().toISOString(),(await runtimeConfig()).alertPolicy).quiet)return{allowed:false,reason:'quiet_hours'};

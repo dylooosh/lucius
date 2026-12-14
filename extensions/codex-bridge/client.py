@@ -21,6 +21,7 @@ def register(db,thread,cwd):
  db.execute('INSERT INTO routes(code,thread_id,cwd,project,updated) VALUES(?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET updated=excluded.updated',(code,thread,cwd,project,time.time()));db.commit();return code
 
 def clean_instruction(text):
+ text=re.sub(r"^(?:for|in)\s+.{1,200}?\s+(?:project|chat)\s*[, :]?\s+(?=(?:tell|ask|have|instruct|message)\s+codex\b)",'',text.strip(),flags=re.I)
  return re.sub(r"^(?:(?:please|can you|could you)\s+)?(?:tell|ask|have|instruct|message)\s+codex(?:\s+to)?\s+",'',text.strip(),flags=re.I).strip()
 def safe_response(text):
  text=str(text).strip()
@@ -31,6 +32,30 @@ def safe_response(text):
  if len(text.encode('utf-8'))>5000:text=text.encode('utf-8')[:4800].decode('utf-8',errors='ignore').rsplit(' ',1)[0]+'\n\nThe rest is in the Codex chat.'
  return text
 
+def question_text(e):
+ # Never include shell commands, tool responses or unrelated paragraphs.
+ if e.get('hook_event_name')=='Stop':
+  parts=re.split(r'\n\s*\n',str(e.get('last_assistant_message') or ''))
+  selected=[p for p in parts if '?' in re.sub(r'https?://\S+','',p)]
+ else:
+  data=e.get('tool_input') or {}
+  if isinstance(data,str):
+   try:data=json.loads(data)
+   except ValueError:return ''
+  items=data.get('questions',[]) if isinstance(data,dict) else []
+  selected=[]
+  for item in items if isinstance(items,list) else []:
+   if not isinstance(item,dict):continue
+   title=item.get('question') or item.get('title')
+   if not isinstance(title,str):continue
+   options=[o.get('label') if isinstance(o,dict) else o for o in item.get('options') or []]
+   selected.append(title+' '.join(['']+[o for o in options if isinstance(o,str)]))
+ text='\n\n'.join(selected).strip()
+ if not text:return ''
+ if re.search(r'(?i)\b(?:bearer\s+\S+|(?:secret|token|authorization|passcode|password|api[_ -]?key)\s*[:=]\s*\S+)|\x60{3}|https?://\S+\?',text) or len(text.encode())>4500:
+  return 'Please open the question in Codex. It may contain private details or be too long to text.'
+ return safe_response(re.sub(r'(?i)\b(?:card|visa|amex|mastercard|discover|chase|capital one|wells fargo)\s*[#*.-]*\d{4}\b','[card]',text))
+
 def receive(e,db):
  event=e.get('hook_event_name');thread=e.get('session_id');route=register(db,thread,e.get('cwd'));now=time.time()
  if not route:return
@@ -38,7 +63,7 @@ def receive(e,db):
  if event=='UserPromptSubmit':
   prompt=e.get('prompt')
   if isinstance(prompt,str):
-   row=db.execute("SELECT id FROM inbox WHERE prompt_hash=? AND turn_id IS NULL AND state IN ('executing','queued') ORDER BY rowid LIMIT 1",(digest(prompt),)).fetchone()
+   row=db.execute("SELECT id FROM inbox WHERE route=? AND prompt_hash=? AND turn_id IS NULL AND state IN ('executing','queued') ORDER BY rowid LIMIT 1",(route,digest(prompt))).fetchone()
    if row:db.execute('UPDATE inbox SET turn_id=? WHERE id=?',(turn,row[0]));db.commit()
   return
  if event=='Stop' and not e.get('stop_hook_active'):
@@ -60,6 +85,9 @@ def receive(e,db):
   if '?' in str(e.get('last_assistant_message','')) and not db.execute("SELECT 1 FROM events WHERE thread=? AND turn=? AND kind='question'",(route,turn)).fetchone():kind='question';key=digest([thread,turn,'question'])
  if kind:
   project=db.execute('SELECT project FROM routes WHERE code=?',(route,)).fetchone()[0];body={'op':'event','id':key,'route':route,'project':project,'kind':kind,'createdAt':now}
+  if kind=='question':
+   body['text']=question_text(e)
+   if not body['text']:db.commit();return
   db.execute('INSERT OR IGNORE INTO events(id,thread,turn,kind,body,due) VALUES(?,?,?,?,?,?)',(key,route,turn,kind,json.dumps(body),now+(12 if kind=='approval' else 2)))
  db.execute('DELETE FROM events WHERE due<?',(now-7*86400,));db.commit()
 def rpc(cfg,payload):
