@@ -19,6 +19,7 @@ export function canDial({ consent, aiAvailable, quiet, allowQuietBypass, severit
 export function validateIntent(intent, context) {
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
   const allowed = {
+    close_purpose_question: ['type','questionId'],
     answer_question: ['type','questionId','answer','purpose','category','coverageComplete','refundPolicy'],
     annotate_transaction: ['type','transactionId','purpose','category','note'],
     annotate_transactions:['type','entries'],
@@ -54,6 +55,7 @@ export function validateIntent(intent, context) {
       validateIntent({type:'annotate_transaction',...entry},context);
     }
   }
+  if(intent.type==='close_purpose_question'&&(!context.questionIds.includes(intent.questionId)||!intent.questionId?.startsWith('purpose:')))throw Error('invalid_question');
   if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
   if(intent.category!==undefined){validateCategory(intent.category);if(!intent.purpose)throw Error('category_requires_transaction_purpose');}
   if(intent.note!==undefined&&(!['annotate_transaction'].includes(intent.type)||typeof intent.note!=='string'||intent.note.length>1500||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(intent.note)))throw Error('invalid_transaction_note');

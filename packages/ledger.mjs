@@ -100,6 +100,21 @@ export class Ledger {
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[owner,intent.reminderId]);
         await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->>'reminderId'=$2 AND state='queued'",[owner,intent.reminderId]);
         ackPayload={bubbles:['Reminder cancelled.']};
+      }else if(intent.type==='close_purpose_question'){
+        // This records the limit of the owner's knowledge, never a purpose or a fraud decision.
+        const words=String(content).trim().toLowerCase().replace(/’/g,"'");
+        const final=/\b(?:it (?:really )?doesn't matter|it does not matter|doesn't matter|leave it at that|let it go|drop (?:it|this)|(?:do not|don't|stop) ask(?:ing)?(?: me)? (?:about (?:it|this|that)|again)|no need to ask again|that's (?:all|everything) i (?:know|remember|can recall)|nothing (?:else|more) (?:i can add|to add)|forget about it)\b/.test(words);
+        const finished=final||(/\b(?:move on|next question)\b/.test(words)&&/\b(?:probably|best guess|all i can remember|nothing else|all i can say)\b/.test(words));
+        const temporary=/\b(?:later|tomorrow|for now|right now|at the moment|come back to|remind me|ask me (?:later|next)|busy|at work|not yet|don't drop|don't leave|don't forget)\b|\?|\[inaudible\]/.test(words);
+        if(!finished||temporary||!['text','voice'].includes(channel))throw Error('invalid_question');
+        const result=await tx.query(`UPDATE questions q SET state='answered',answer=$3
+          FROM events e WHERE q.owner_id=$1 AND q.id=$2 AND q.state='open'
+          AND q.owner_id=e.owner_id AND q.event_id=e.id AND e.status='open'
+          AND e.evidence->>'kind'='classification_review' AND q.id='purpose:'||(e.evidence->>'transactionId')
+          RETURNING q.event_id`,[owner,intent.questionId,'Owner finished answering. Purpose unconfirmed. '+content.slice(0,1800)]);
+        if(result.rows.length!==1)throw Error('invalid_question');
+        await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,result.rows[0].event_id]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
       }else if (intent.type === 'answer_question') {
         if(intent.refundPolicy)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{refundPolicy}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.refundPolicy)]);
         if(intent.coverageComplete!==undefined)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{accountCoverageConfirmed}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.coverageComplete)]);

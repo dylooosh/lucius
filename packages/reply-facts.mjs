@@ -63,6 +63,7 @@ export function renderReply(template,refs,{intent=null,allowConversationQuestion
 export function committedAcknowledgement(intent,{channel='text'}={}){
  if(channel==='voice'&&['answer_question','annotate_transaction','annotate_transactions'].includes(intent.type))return "All right, I've got that.";
  return {
+  close_purpose_question:"I'll leave that one there.",
   answer_question:'Saved your answer.',
   annotate_transaction:'Saved the transaction note.',
   annotate_transactions:'Saved those transaction notes.',
