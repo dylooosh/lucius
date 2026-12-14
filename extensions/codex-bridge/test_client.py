@@ -47,11 +47,13 @@ class ReplyTracking(unittest.TestCase):
   m.receive(event,self.db)
   text=json.loads(self.db.execute("SELECT body FROM events ORDER BY rowid DESC LIMIT 1").fetchone()[0])['text']
   self.assertIn('Which day?',text);self.assertIn('Friday',text);self.assertNotIn('PRIVATE',text)
-  self.assertNotIn('secretvalue',m.question_text(self.event('Stop',last_assistant_message='Use token=secretvalue?')))
+  question='Should I use https://example.invalid/run?mode=preview for this test?'
+  self.assertEqual(m.question_text(self.event('Stop',last_assistant_message=question)),question)
+  self.assertIn('secretvalue',m.question_text(self.event('Stop',last_assistant_message='Use token=secretvalue?')))
  def test_matching_prompt_in_another_project_cannot_capture_reply(self):
   self.db.execute("INSERT INTO inbox(id,state,route,prompt_hash) VALUES(?,'queued',?,?)",(MID,self.code,m.digest('yes')))
   m.receive(self.event('UserPromptSubmit',session_id=MID,prompt='yes'),self.db)
   self.assertIsNone(self.db.execute('SELECT turn_id FROM inbox').fetchone()[0])
- def test_sensitive_values_not_forwarded(self):
-  self.assertNotIn('sk-',m.safe_response('API key: sk-abcdefghijklmnopqrstuv'));self.assertNotIn('1234567890123456',m.safe_response('Card 1234567890123456'));self.assertLess(len(m.safe_response('漢'*6000).encode()),5100)
+ def test_relay_preserves_content_except_card_digits_and_transport_limits(self):
+  self.assertIn('sk-',m.safe_response('API key: sk-abcdefghijklmnopqrstuv'));self.assertNotIn('1234567890123456',m.safe_response('Card 1234567890123456'));self.assertLess(len(m.safe_response('漢'*6000).encode()),5100)
 if __name__=='__main__':unittest.main()

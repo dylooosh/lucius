@@ -25,7 +25,6 @@ def clean_instruction(text):
  return re.sub(r"^(?:(?:please|can you|could you)\s+)?(?:tell|ask|have|instruct|message)\s+codex(?:\s+to)?\s+",'',text.strip(),flags=re.I).strip()
 def safe_response(text):
  text=str(text).strip()
- if re.search(r'-----BEGIN .*PRIVATE KEY|\bsk-[A-Za-z0-9_-]{15,}|(?:password|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+',text,re.I):return 'Codex replied, but the response may contain sensitive values. Please read it in the Codex chat.'
  text=re.sub(r'\b(?:\d[ -]?){12,18}\d\b','[number omitted]',text)
  text=re.sub(r'\b(?:ending(?: in)?|last (?:four|4)(?: digits)?)\s*[:#-]?\s*\d{4}\b','[card digits omitted]',text,flags=re.I)
  text=re.sub(r'\*\*(.*?)\*\*',r'\1',text,flags=re.S)
@@ -52,8 +51,6 @@ def question_text(e):
    selected.append(title+' '.join(['']+[o for o in options if isinstance(o,str)]))
  text='\n\n'.join(selected).strip()
  if not text:return ''
- if re.search(r'(?i)\b(?:bearer\s+\S+|(?:secret|token|authorization|passcode|password|api[_ -]?key)\s*[:=]\s*\S+)|\x60{3}|https?://\S+\?',text) or len(text.encode())>4500:
-  return 'Please open the question in Codex. It may contain private details or be too long to text.'
  return safe_response(re.sub(r'(?i)\b(?:card|visa|amex|mastercard|discover|chase|capital one|wells fargo)\s*[#*.-]*\d{4}\b','[card]',text))
 
 def receive(e,db):
