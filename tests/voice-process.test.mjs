@@ -7,3 +7,8 @@ test('Voice cleanup permits a graceful end and bounds an unresponsive native wor
   assert.equal(ignore?child.signalCode:child.exitCode,ignore?'SIGKILL':0);
  }
 });
+test('lost media events release the call worker but ordinary silence remains connected',async()=>{
+ const {nextVoiceEvent}=await import('../packages/voice-process.mjs');
+ assert.equal((await nextVoiceEvent(()=>new Promise(()=>{}),10)).reason,'media_worker_stalled');
+ assert.equal((await nextVoiceEvent(async()=>({event:'heard',text:''}),10)).event,'heard');
+});

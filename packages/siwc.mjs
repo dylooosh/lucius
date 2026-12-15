@@ -93,6 +93,10 @@ export async function accessToken(store,{request=fetch,keySet=keys,now=Date.now(
 }
 export async function generate(store,{model,input,tools,text,reasoning,onMetrics}) {
   const token=await accessToken(store);
+  // Only record bounded usage metadata. Never log prompts, responses or credentials.
+  const name=text?.format?.name;
+  const task=/^[a-z_]{1,48}$/.test(name||'')?name:'other';
+  const usage=(status,counts={})=>console.error(JSON.stringify({luciusInference:task,status,...counts}));
   const client=new OpenAI({apiKey:token,baseURL:RESOURCE,organization:null,project:null,maxRetries:0,logLevel:'off',fetchOptions:{redirect:'error'},defaultHeaders:{authorization:`Bearer ${token}`,'openai-organization':null,'openai-project':null}});
   let completed,firstTextSeconds=null;const started=performance.now();
   try {
@@ -106,9 +110,11 @@ export async function generate(store,{model,input,tools,text,reasoning,onMetrics
     const sanitized=fail('inference_unavailable');
     if (Number.isInteger(error.status)) sanitized.status=error.status;
     const providerCode=error.providerCode||error.code;if(/^[a-z_]{1,80}$/.test(providerCode||''))sanitized.providerCode=providerCode;
+    usage('failed',{httpStatus:sanitized.status??null});
     throw sanitized;
   }
-  if (!completed) throw fail('stream_interrupted');
+  if (!completed){usage('interrupted');throw fail('stream_interrupted');}
+  usage('completed',{inputTokens:completed.usage?.input_tokens??null,cachedInputTokens:completed.usage?.input_tokens_details?.cached_tokens??null,outputTokens:completed.usage?.output_tokens??null});
   if(typeof onMetrics==='function')onMetrics({firstTextSeconds,totalSeconds:(performance.now()-started)/1000,inputTokens:completed.usage?.input_tokens??null,outputTokens:completed.usage?.output_tokens??null,reasoningTokens:completed.usage?.output_tokens_details?.reasoning_tokens??null,cachedInputTokens:completed.usage?.input_tokens_details?.cached_tokens??null});
   return completed;
 }

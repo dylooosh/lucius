@@ -103,7 +103,7 @@ try{
     await db.query("UPDATE jobs SET state='queued',due_at=now()+interval '15 minutes',lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);message=null;
    }
   }
-  if(message){const current=(await buildFinancialContext({db,owner,reportDate})).facts;
+  if(message){message='A material change to the closed month has already been verified. Write a nonempty, concise corrected monthly spending update for the supplied report date, using the latest facts and explaining any remaining uncertainty. Do not change records or invent the reason for the correction.';const current=(await buildFinancialContext({db,owner,reportDate})).facts;
    if(!previous||!materialReportChange(previous.facts,current,config.reportCorrectionThresholdCents)){await ledger.finish(job);message=null;}
   }
  }

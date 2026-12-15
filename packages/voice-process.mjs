@@ -10,3 +10,14 @@ export async function finishVoiceProcess(child,{graceMs=5000,termMs=1000}={}){
  try{process.kill(-child.pid,'SIGKILL');}catch{}
  await Promise.race([exited,wait(1000)]);
 }
+
+// Silence still produces regular "heard" events. Bound only a stalled media
+// process that stops reporting events, never the duration of a conversation.
+export async function nextVoiceEvent(next,timeoutMs=180000){
+ let timer;
+ try{
+  return await Promise.race([next(),new Promise(resolve=>{
+   timer=setTimeout(()=>resolve({event:'ended',reason:'media_worker_stalled'}),timeoutMs);
+  })]);
+ }finally{clearTimeout(timer);}
+}

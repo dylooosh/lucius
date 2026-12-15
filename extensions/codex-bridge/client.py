@@ -35,7 +35,12 @@ def question_text(e):
  # Never include shell commands, tool responses or unrelated paragraphs.
  if e.get('hook_event_name')=='Stop':
   parts=re.split(r'\n\s*\n',str(e.get('last_assistant_message') or ''))
-  selected=[p for p in parts if '?' in re.sub(r'https?://\S+','',p)]
+  report=any(re.match(r'^#{1,6}\s',p.strip()) for p in parts)
+  selected=[]
+  for p in parts:
+   if '?' not in re.sub(r'https?://\S+','',p) or re.match(r'^\s*[>|]',p):continue
+   if report and not re.search(r'(?i)\b(?:you|your|may i|can i|should i|shall i|which (?:one|option)|permission|approve)\b',p):continue
+   selected.append(p)
  else:
   data=e.get('tool_input') or {}
   if isinstance(data,str):

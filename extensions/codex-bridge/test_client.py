@@ -38,6 +38,10 @@ class ReplyTracking(unittest.TestCase):
  def test_project_routing_words_are_not_part_of_the_instruction(self):
   self.assertEqual(m.clean_instruction('for dataforseo project tell codex yes'),'yes')
   self.assertEqual(m.clean_instruction('Tell Codex to start email notifications'),'start email notifications')
+ def test_research_headings_and_quoted_examples_do_not_page_owner(self):
+  for msg in ['# Can we model demand?\n\nWhat will revenue be?', '> Is this a sample?', '| Item | Why? |']:
+   self.assertEqual(m.question_text(self.event('Stop',last_assistant_message=msg)),'')
+  self.assertEqual(m.question_text(self.event('Stop',last_assistant_message='# Findings\n\nMay I deploy?')),'May I deploy?')
  def test_actual_questions_only(self):
   m.receive(self.event('Stop',last_assistant_message='Private background.\n\nMay I deploy? It will send one test.'),self.db)
   row=json.loads(self.db.execute("SELECT body FROM events WHERE kind='question'").fetchone()[0])

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID,createHash } from 'node:crypto';
 import { previousMonth, snapshot, money, localDate,categoryAmount } from './finance.mjs';
 import {monthWindow} from './finance.mjs';
 // Calendar-day cadence survives month boundaries and DST without drifting the
@@ -53,7 +53,9 @@ export async function scheduleCorrections({db,ledger,owner,factsForDate,now=new 
   const facts=await factsForDate(date);
   if(!materialReportChange(previous.facts,facts,thresholdCents))continue;
   const key='correction:'+period+':'+localDate(now);
-  await ledger.enqueue(owner,key,'month-end-correction',{periodKey:previous.period_key,date},now);
+  const signature=createHash('sha256').update(JSON.stringify([previous.version,facts.complete,facts.spentCents,facts.budgetCents,Object.keys(facts.categories||{}).sort().map(k=>[k,categoryAmount(facts.categories,k)])])).digest('hex');
+  if((await db.query("SELECT 1 FROM jobs WHERE owner_id=$1 AND kind='month-end-correction' AND payload->>'signature'=$2 AND payload->>'periodKey'=$3 AND state IN ('queued','running','held') LIMIT 1",[owner,signature,previous.period_key])).rows.length)continue;
+  await ledger.enqueue(owner,key,'month-end-correction',{periodKey:previous.period_key,date,signature},now);
   keys.push(key);
  }
  return keys;

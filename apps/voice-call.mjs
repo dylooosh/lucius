@@ -1,4 +1,5 @@
 import{voiceErrorCode,voiceDisconnected}from'../packages/voice-errors.mjs';
+import {nextVoiceEvent} from '../packages/voice-process.mjs';
 import{activeAlertCall,alertSourceFresh}from'../packages/alert-dispatch.mjs';
 import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/requested-calls.mjs';
@@ -125,7 +126,7 @@ try{
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
  child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,piperVoice:cfg.piperVoice,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
  for(;;){
-  const event=await next();if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
+  const event=await nextVoiceEvent(next);if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
   if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
   if(event.event==='connected'){
    outcome.connected=true;

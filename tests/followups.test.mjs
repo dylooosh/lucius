@@ -52,3 +52,29 @@ test('payment wording can vary while its underlying amount, merchant and date st
  assert.equal(render('What did {{payment}} cover?'),'What did $18.75 Example on 2026-12-02 cover?');
  assert.equal(render('Was {{payment}} $5?'),item.wording);
 });
+test('busy calls block before inference, cancellation cannot redraft, and invalid generations stop at two',async()=>{
+ const db=new PGlite();
+ try{
+  for(const f of ['001_core','003_delivery_status','005_followups'])await db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
+  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO questions(owner_id,id,text,state) VALUES('o','purpose:x','What was this for?','open')");
+  let calls=0,bad=false;
+  const tick=()=>tickFollowups({db,owner:{id:'o'},now,config:{liveReplies:true,liveCalls:true,alertPolicy:policy},infer:async()=>{
+   calls++;if(bad)throw Error('unavailable');
+   return {output:[{content:[{type:'output_text',text:JSON.stringify({opening:'Hello.',updates:[],newQuestions:[]})}]}]};
+  }});
+  await tick();
+  await db.exec("UPDATE followups SET due_day='2027-03-14'; INSERT INTO jobs(owner_id,id,key,kind,state,payload,due_at,lease_until) VALUES('o','j','j','requested_call','running','{}',now(),now()+interval '2 minutes')");
+  for(let i=0;i<5;i++)await tick();
+  assert.equal(calls,0);
+  await db.exec("UPDATE jobs SET state='done'");await tick();assert.equal(calls,1);
+  await db.exec("UPDATE outbox SET state='cancelled'");
+  for(let i=0;i<20;i++)await tick();
+  assert.equal(calls,1);
+  await db.exec("DELETE FROM outbox;DELETE FROM audit_log");bad=true;
+  for(let i=0;i<5;i++){
+   await db.exec("UPDATE followup_cursor SET retry_after=NULL");
+   if(i<2)await assert.rejects(tick(),/unavailable/);else await tick();
+  }
+  assert.equal(calls,3);
+ }finally{await db.close();}
+});

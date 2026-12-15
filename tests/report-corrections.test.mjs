@@ -26,6 +26,8 @@ test('Correction planning is disabled by default and creates at most one job per
  let reads=0;const options={db,ledger:new Ledger(db),owner:'owner',now:'2026-12-02T17:00Z',thresholdCents:1000,factsForDate:async date=>{reads++;assert.equal(date,'2026-11-30');return{...old,spentCents:12000};}};
  assert.deepEqual(await scheduleCorrections(options),[]);assert.equal(reads,0);
  await scheduleCorrections({...options,enabled:true});await scheduleCorrections({...options,enabled:true});
+ await db.exec("UPDATE jobs SET state='held' WHERE kind='month-end-correction'");
+ await scheduleCorrections({...options,enabled:true,now:'2026-12-03T17:00Z'});
  assert.equal((await db.query("SELECT count(*) FROM jobs WHERE kind='month-end-correction'")).rows[0].count,1);
  }finally{await db.close();}
 });
