@@ -34,10 +34,17 @@ def safe_response(text):
 def question_text(e):
  # Never include shell commands, tool responses or unrelated paragraphs.
  if e.get('hook_event_name')=='Stop':
-  parts=re.split(r'\n\s*\n',str(e.get('last_assistant_message') or ''))
+  source=str(e.get('last_assistant_message') or '')
+  source=re.sub(r'(?ms)^\s*\x60{3}.*?^\s*\x60{3}[^\n]*','',source)
+  source=re.sub(r'(?m)^\s*[>|].*$','',source)
+  source=re.sub(r'(?i)(?:example|sample|hypothetical|research questions?|suggested wording)\s*:[^\n]*','',source)
+  source=re.sub(r'“[^”]*\?[^”]*”|"[^"\n]*\?[^"\n]*"','',source)
+  parts=re.split(r'\n\s*\n',source)
   report=any(re.match(r'^#{1,6}\s',p.strip()) for p in parts)
   selected=[]
   for p in parts:
+   if re.match(r'^\s*(?:#{1,6} |[-*] |\d+[.)] )',p) and not re.search(r'(?i)\b(?:may i|should i|can i|do you|would you|your approval|which option)\b',p):continue
+   p=re.sub(r'(?m)^#{1,6} +','',p).strip()
    if '?' not in re.sub(r'https?://\S+','',p) or re.match(r'^\s*[>|]',p):continue
    if report and not re.search(r'(?i)\b(?:you|your|may i|can i|should i|shall i|which (?:one|option)|permission|approve)\b',p):continue
    selected.append(p)
@@ -123,7 +130,7 @@ def drain(base=BASE):
  db=connect(base)
  try:
   now=time.time()
-  for route,project in db.execute('SELECT code,project FROM routes WHERE updated>? AND sent<?',(now-86400,now-3600)).fetchall():
+  for route,project in db.execute('SELECT code,project FROM routes WHERE sent<? ORDER BY sent,updated DESC LIMIT 3',(now-3600,)).fetchall():
    rpc(cfg,{'op':'event','id':digest([route,int(now//3600)]),'route':route,'project':project,'kind':'register','createdAt':now});db.execute('UPDATE routes SET sent=? WHERE code=?',(now,route));db.commit()
   db.execute("UPDATE events SET state='queued' WHERE state='sending' AND due<?",(now-90,));db.execute("UPDATE events SET state='expired' WHERE state='queued' AND due<?",(now-900,));db.commit()
   for key,body in db.execute("SELECT id,body FROM events WHERE state='queued' AND due<=? AND attempts<20 ORDER BY due LIMIT 3",(now,)).fetchall():

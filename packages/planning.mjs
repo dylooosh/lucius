@@ -22,7 +22,7 @@ export function validateIntent(intent, context) {
     close_purpose_question: ['type','questionId'],
     answer_question: ['type','questionId','answer','purpose','category','coverageComplete','refundPolicy'],
     annotate_transaction: ['type','transactionId','purpose','category','note'],
-    annotate_transactions:['type','entries'],
+    annotate_transactions:['type','entries','guideline'],
     defer_questions: ['type','questionIds','until'],
     acknowledge_event: ['type','eventId'],
     acknowledge_events:['type','eventIds'],
@@ -49,6 +49,10 @@ export function validateIntent(intent, context) {
     if(intent.confirmed!==true||!context.merchants.some(m=>m?.toLowerCase().includes(intent.counterparty.toLowerCase())))throw Error('unconfirmed_reimbursement_rule');
   }
   if(intent.type==='annotate_transactions'){
+    if(intent.guideline!==undefined){
+     if(intent.guideline?.type!=='save_owner_guideline')throw Error('invalid_owner_guideline');
+     validateIntent(intent.guideline,context);
+    }
     if(!Array.isArray(intent.entries)||!intent.entries.length||intent.entries.length>20||new Set(intent.entries.map(e=>e?.transactionId)).size!==intent.entries.length)throw Error('invalid_transactions');
     for(const entry of intent.entries){
       if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['transactionId','purpose','category','note'].includes(k)))throw Error('invalid_transactions');

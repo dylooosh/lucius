@@ -79,9 +79,16 @@ export class Ledger {
       const merchants=(await tx.query("SELECT DISTINCT data->>'merchant' AS merchant FROM transactions WHERE owner_id=$1",[owner])).rows.map(r=>r.merchant);
       const ruleIds=(await tx.query('SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL',[owner])).rows.map(r=>r.id);
       const guidelineIds=(await tx.query("SELECT id FROM rules WHERE owner_id=$1 AND revoked_at IS NULL AND definition->>'action'='owner_guideline'",[owner])).rows.map(r=>r.id);
-      const reminderIds=(await tx.query("SELECT j.id FROM jobs j WHERE j.owner_id=$1 AND j.kind='reminder' AND (j.state IN ('queued','running') OR (j.state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.owner_id=j.owner_id AND o.payload->>'reminderId'=j.id AND o.state='queued')))",[owner])).rows.map(r=>r.id);
+      const reminderIds=(await tx.query("SELECT j.id FROM jobs j WHERE j.owner_id=$1 AND j.kind='reminder' AND (j.state IN ('queued','running') OR (j.state='done' AND EXISTS(SELECT 1 FROM outbox o WHERE o.owner_id=j.owner_id AND (o.payload->>'reminderId'=j.id OR o.payload->'group' @> jsonb_build_array(jsonb_build_object('id',j.id))) AND o.state='queued')))",[owner])).rows.map(r=>r.id);
       validateIntent(intent,{reminderIds,version:Number(ownerRow.version),expectedVersion,questionIds,transactionIds,eventIds,merchants,ruleIds,guidelineIds});
       if(['create_reminder','cancel_reminder'].includes(intent.type)&&ownerRow.settings.remindersEnabled!==true)throw Error('reminders_not_enabled');
+      const saveGuideline=async intent=>{
+        if(intent.ruleId===null&&guidelineIds.length>=50)throw Error('owner_guideline_capacity');
+        const ruleId=intent.ruleId||id(),definition={action:'owner_guideline',scope:intent.scope,title:intent.title.trim(),text:intent.text.trim(),sourceMessage:messageId};
+        await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,CURRENT_DATE) ON CONFLICT(owner_id,id) DO UPDATE SET version=excluded.version,definition=excluded.definition,effective_date=excluded.effective_date',[owner,ruleId,expectedVersion+1,definition]);
+        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
+      };
+      if(intent.type==='annotate_transactions'&&intent.guideline)await saveGuideline(intent.guideline);
       if(intent.type==='confirm_available_balance'){
         await confirmAvailableBalance(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Saved your confirmed available balance, with its as-of time.']};
       }else if(intent.type==='confirm_cash_flow_basis'){
@@ -98,6 +105,11 @@ export class Ledger {
         ackPayload={bubbles:[Date.parse(reminder.dueAt)!==Date.parse(intent.dueAt)?'I’ll remind you at '+reminderWhen(reminder.dueAt)+' to keep it outside quiet hours.':'Got it.']};
       }else if(intent.type==='cancel_reminder'){
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND id=$2 AND kind='reminder'",[owner,intent.reminderId]);
+        const grouped=await tx.query("SELECT id,payload FROM outbox WHERE owner_id=$1 AND state='queued' AND payload->'group' @> jsonb_build_array(jsonb_build_object('id',$2::text)) FOR UPDATE",[owner,intent.reminderId]);
+        for(const row of grouped.rows){
+         const group=row.payload.group.filter(x=>x.id!==intent.reminderId);
+         if(group.length)await tx.query("UPDATE outbox SET payload=$3 WHERE owner_id=$1 AND id=$2",[owner,row.id,{...row.payload,group,reminderId:group[0].id,bubbles:[group.map(x=>'• '+x.text).join('\n')]}]);
+        }
         await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->>'reminderId'=$2 AND state='queued'",[owner,intent.reminderId]);
         ackPayload={bubbles:['Reminder cancelled.']};
       }else if(intent.type==='close_purpose_question'){
@@ -166,10 +178,7 @@ export class Ledger {
         // Proposal requires owner reauthentication/confirmation before activation.
         await tx.query('INSERT INTO budget_versions VALUES($1,$2,$3,$4,false,$5)',[owner,id(),intent.budgetCents,intent.effectiveDate,expectedVersion+1]);
       } else if(intent.type==='save_owner_guideline'){
-        if(intent.ruleId===null&&guidelineIds.length>=50)throw Error('owner_guideline_capacity');
-        const ruleId=intent.ruleId||id(),definition={action:'owner_guideline',scope:intent.scope,title:intent.title.trim(),text:intent.text.trim(),sourceMessage:messageId};
-        await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,CURRENT_DATE) ON CONFLICT(owner_id,id) DO UPDATE SET version=excluded.version,definition=excluded.definition,effective_date=excluded.effective_date',[owner,ruleId,expectedVersion+1,definition]);
-        await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
+        await saveGuideline(intent);
       } else if(intent.type==='save_reimbursement_rule'){
         const ruleId=id(),definition={action:'reimbursement_rule',counterparty:intent.counterparty.trim(),paymentMethod:intent.paymentMethod,merchantTokens:intent.merchantTokens.map(x=>x.trim()),sourceMessage:messageId};
         await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5)',[owner,ruleId,expectedVersion+1,definition,intent.effectiveDate]);
@@ -206,7 +215,7 @@ export class Ledger {
   }
   async lease(now, leaseUntil, {kinds=null}={}) {
     return this.db.transaction(async tx=>{
-      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 AND ($2::text[] IS NULL OR kind=ANY($2::text[])) ORDER BY due_at FOR UPDATE SKIP LOCKED LIMIT 1`,[now,kinds]);
+      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 AND ($2::text[] IS NULL OR kind=ANY($2::text[])) ORDER BY CASE WHEN kind IN ('inbound_text','requested_call') THEN 0 WHEN kind IN ('reminder','event_text') THEN 1 ELSE 2 END,due_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[now,kinds]);
       const job = result.rows[0];
       if (!job) return null;
       const token = id();

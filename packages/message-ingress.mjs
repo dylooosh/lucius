@@ -11,7 +11,7 @@ export async function ingestLinqEvent(db,event,config){
   return {saved:saved.rows.length===1};
  });
 }
-export function createMessageReceiver({db,config,signingState}){
+export function createMessageReceiver({db,config,signingState,onSaved}){
  const server=http.createServer({requestTimeout:15000,headersTimeout:10000,keepAliveTimeout:5000,maxHeaderSize:8192},async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');
   if(req.method!=='POST'||req.url!=='/linq'){res.writeHead(404);res.end();return;}
@@ -23,7 +23,7 @@ export function createMessageReceiver({db,config,signingState}){
    if(!verifyForwardedWebhook({body,headers:req.headers,state})){res.writeHead(401);res.end();return;}
    let event;try{event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{res.writeHead(400);res.end();return;}
    const currentConfig=typeof config==='function'?await config():config;
-   await ingestLinqEvent(db,event,currentConfig);res.writeHead(204);res.end();
+   const result=await ingestLinqEvent(db,event,currentConfig);if(result.saved)onSaved?.();res.writeHead(204);res.end();
   }catch{if(!res.headersSent){res.writeHead(503);res.end();}else res.destroy();}
  });
  server.maxConnections=32;server.maxRequestsPerSocket=100;

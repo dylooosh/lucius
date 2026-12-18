@@ -1,3 +1,4 @@
+import {exclusions,muted} from './contact-policy.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {localDate} from './finance.mjs';
 import {alertQuietTime} from './alert-policy.mjs';
@@ -53,7 +54,7 @@ export function applyReview(items,messages,plan,now){
  }
  for(const {message,quote} of plan.newQuestions){
   const m=messages[message],text=cardSafeText(quote);
-  if(!m||m.direction!=='outbound'||m.follow||m.attention&&/^\s*(?:#{1,6}|>|\||[-*] )/m.test(m.content)||!text||!cardSafeText(m.content).includes(text)||items.some(i=>i.wording===text))continue;
+  if(!m||m.direction!=='outbound'||m.follow||m.routing||m.bindings?.some(Boolean)||m.attention&&/^\s*(?:#{1,6}|>|\||[-*] )/m.test(m.content)||!text||!cardSafeText(m.content).includes(text)||items.some(i=>i.wording===text))continue;
   const at=lastInbound&&lastInbound.created_at>m.created_at?lastInbound.created_at:m.created_at;
   items.push({id:randomUUID(),question_id:null,wording:text,attention:m.attention||null,stage:'waiting',due_day:at?nextDay(at):tomorrow});
  }
@@ -66,6 +67,8 @@ const idle=`NOT EXISTS(SELECT 1 FROM messages WHERE owner_id=$1 AND direction='i
  AND ${available}`;
 export async function followGuard(db,owner,follow,now=new Date(),stage='queued'){
  const rows=(await db.query('SELECT f.id,f.wording,f.attention'+join+'WHERE f.owner_id=$1 AND f.batch=$2 AND f.stage=$3 AND '+eligible+' AND '+idle,[owner,follow.batch,stage])).rows;
+ const blocked=await exclusions(db,owner);
+ if(rows.some(r=>muted(blocked,r.wording)))return {allowed:false,cancel:true,reason:'muted_period'};
  const allowed=rows.length>0&&rows.length===follow.count&&(stage!=='queued'||afternoon(now)&&localDate(now)===follow.day);
  return {allowed,cancel:!allowed,reason:'followup_changed',rows};
 }
@@ -84,16 +87,20 @@ export async function tickFollowups({db,owner,auth,config,now=new Date(),infer=g
  await db.query(`UPDATE followups f SET stage=CASE WHEN o.state='sent' THEN 'sent' ELSE coalesce(o.payload->'follow'->'previous'->>f.id,'waiting') END
  FROM outbox o WHERE f.owner_id=$1 AND o.owner_id=f.owner_id AND o.id=f.batch AND f.stage='queued' AND o.state IN ('sent','cancelled')`,[oid]);
  await scheduleCalls(db,oid,config,now);
- const messages=(await db.query(`SELECT m.direction,m.content,m.created_at,m.created_at::text AS stamp,coalesce(o.payload->'questionIds',jsonb_build_array(o.payload->'alert'->>'questionId')) AS bindings,o.payload->'codexAttention' AS attention,o.payload ? 'follow' AS follow
+ const messages=(await db.query(`SELECT m.direction,m.content,o.key LIKE 'operational:codex-conversation:%' AS routing,m.created_at,m.created_at::text AS stamp,coalesce(o.payload->'questionIds',jsonb_build_array(o.payload->'alert'->>'questionId')) AS bindings,o.payload->'codexAttention' AS attention,o.payload ? 'follow' AS follow
  FROM messages m LEFT JOIN outbox o ON o.owner_id=m.owner_id AND (m.provider_key='outbound:'||o.key OR starts_with(m.provider_key,'outbound:'||o.key||':bubble:'))
  WHERE m.owner_id=$1 AND m.channel IN ('voice','text') AND m.created_at>$2 AND m.created_at<=$3 ORDER BY m.created_at FETCH FIRST 40 ROWS WITH TIES`,[oid,cursor.through_at,cursor.cutoff])).rows;
- const items=(await db.query('SELECT f.*,f.due_day::text AS due_day'+join+"WHERE f.owner_id=$1 AND f.stage<>'closed' AND "+eligible+' ORDER BY f.due_day,f.id',[oid])).rows;
+ const blocked=await exclusions(db,oid);
+ const items=(await db.query('SELECT f.*,f.due_day::text AS due_day'+join+"WHERE f.owner_id=$1 AND f.stage<>'closed' AND "+eligible+' ORDER BY f.due_day,f.id',[oid])).rows.filter(i=>!muted(blocked,i.wording));
  // Never pay to generate a draft while delivery is already blocked. Once a
  // batch exists for the day, cancellation cannot turn it into another draft.
  let due=afternoon(now)&&items.some(i=>['initial','waiting'].includes(i.stage)&&i.due_day<=day);
  if(due)due=!(await db.query("SELECT 1 FROM outbox WHERE owner_id=$1 AND key LIKE 'follow:%' AND payload->'follow'->>'day'=$2 LIMIT 1",[oid,day])).rows.length;
  if(!messages.length&&!due)return;
- if(!(await db.query('SELECT 1 WHERE '+available,[oid])).rows.length)return;
+ if(!(await db.query('SELECT 1 WHERE '+available,[oid])).rows.length){
+  if(due)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'followup_delayed',$3,$4) ON CONFLICT DO NOTHING",['follow-busy:'+oid+':'+day,oid,day,{reason:'active_call_or_inbound'}]);
+  due=false;if(!messages.length)return;
+ }
  // Batch conversation turns after a short idle period. New input blocks dialing immediately.
  if(messages.length&&now-new Date(messages.at(-1).created_at)<90000)return;
  const cutoff=messages.length>=40?messages.at(-1).stamp:cursor.cutoff;
@@ -106,6 +113,12 @@ export async function tickFollowups({db,owner,auth,config,now=new Date(),infer=g
   const source=due?'draft':createHash('sha256').update(cursor.through_at).digest('hex');
   const prefix='followup-review:'+oid+':'+day+':'+source;
   const claimed=await db.transaction(async tx=>{
+   const count=(await tx.query("SELECT count(*)::int AS n FROM audit_log WHERE owner_id=$1 AND action='followup_review_reserved' AND detail->>'day'=$2",[oid,day])).rows[0].n;
+   if(count>=24){
+    await tx.query("UPDATE followup_cursor SET retry_after=now()+interval '30 minutes' WHERE owner_id=$1",[oid]);
+    await tx.query("INSERT INTO provider_health(owner_id,provider,status,checked_at,error_class) VALUES($1,'followup_review','degraded',now(),'daily_review_limit') ON CONFLICT(owner_id,provider) DO UPDATE SET status='degraded',checked_at=now(),error_class='daily_review_limit'",[oid]);
+    return false;
+   }
    const lease=await tx.query("UPDATE followup_cursor SET retry_after=now()+interval '10 minutes' WHERE owner_id=$1 AND through_at=$2 AND (retry_after IS NULL OR retry_after<=now()) RETURNING owner_id",[oid,cursor.through_at]);
    if(!lease.rows.length)return false;
    for(const attempt of [1,2]){
@@ -131,7 +144,7 @@ export async function tickFollowups({db,owner,auth,config,now=new Date(),infer=g
   for(const i of items)await tx.query(`INSERT INTO followups(owner_id,id,wording,attention,stage,due_day,batch) VALUES($1,$2,$3,$4,$5,$6,$7)
   ON CONFLICT(owner_id,id) DO UPDATE SET stage=excluded.stage,due_day=excluded.due_day,batch=excluded.batch WHERE followups.stage<>'closed' AND (followups.stage<>'called' OR $8 OR excluded.stage='closed')`,[oid,i.id,i.wording,i.attention,i.stage,i.due_day,i.batch,messages.some(m=>m.direction==='inbound')]);
   if(!due||messages.length>=40||!(await tx.query('SELECT 1 WHERE '+idle,[oid])).rows.length)return;
-  const ready=items.filter(i=>['initial','waiting'].includes(i.stage)&&i.due_day<=day);
+  const ready=items.filter(i=>!muted(blocked,i.wording)&&['initial','waiting'].includes(i.stage)&&i.due_day<=day);
   if(!ready.length)return;
   const opening=cardSafeText(plan.opening);
   if(!opening||opening.length>160||/[\d$?]|https?:|\b(?:paid|approved|sent|saved|updated|authorized)\b/i.test(opening))throw Error('invalid_followup_opening');

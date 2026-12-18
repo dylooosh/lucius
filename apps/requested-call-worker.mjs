@@ -7,6 +7,13 @@ try{
  if(!(await lock.query('SELECT pg_try_advisory_lock(719345) AS locked')).rows[0].locked)process.exitCode=0;
  else{
  const owners=(await db.query('SELECT id FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');const owner=owners[0].id;
+ await db.transaction(async tx=>{
+  if(!(await tx.query('SELECT pg_try_advisory_xact_lock(719343) AS ok')).rows[0].ok)return;
+  await tx.query("UPDATE call_sessions SET state='ended' WHERE owner_id=$1 AND state IN ('connected','dialing','preparing')",[owner]);
+  await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND state='queued' AND channel='voice'",[owner]);
+  await tx.query(`UPDATE jobs SET state='held',lease_token=NULL,lease_until=NULL,payload=payload||jsonb_build_object('heldReason',case when state='running' then 'lost_call_worker' else 'expired_call_window' end)
+   WHERE owner_id=$1 AND kind IN ('requested_call','event_call') AND ((state='running' AND lease_until<now()) OR (state='queued' AND due_at<now()-interval '1 hour'))`,[owner]);
+ });
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+800000).toISOString(),{kinds:[...(cfg.ownerRequestedCalls?['requested_call']:[]),...(cfg.liveCalls&&cfg.alertPolicy?.enabled?['event_call']:[])]});
  if(job){
  if(job.kind==='event_call'){

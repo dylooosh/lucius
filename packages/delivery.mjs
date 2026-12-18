@@ -4,8 +4,15 @@ import {deliverBubbleSequence,recoverBubbleSequences} from './bubble-delivery.mj
 export async function deliverOne(db, transport, { enabled = false, channels=['text'], key=null, keyPatterns=null, beforeSend=null } = {}) {
   if (!enabled) return {disabled:true};
   const row=await db.transaction(async tx=>{
-    const found=(await tx.query("SELECT * FROM outbox WHERE state='queued' AND channel=ANY($1::text[]) AND ($2::text IS NULL OR key=$2) AND ($3::text[] IS NULL OR key LIKE ANY($3::text[])) ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1",[channels,key,keyPatterns])).rows[0];
+    if(keyPatterns?.some(p=>p.startsWith('operational:'))){
+     await tx.query("UPDATE outbox SET payload=payload||jsonb_build_object('notBefore',((date_trunc('day',now() at time zone 'America/Los_Angeles')+interval '9 hours') at time zone 'America/Los_Angeles')) WHERE state='queued' AND key LIKE 'operational:codex-%' AND payload ? 'codexAttention' AND NOT payload ? 'notBefore' AND extract(hour from now() at time zone 'America/Los_Angeles')<9 AND to_timestamp((payload->'codexAttention'->>'createdAt')::double precision) AT TIME ZONE 'America/Los_Angeles' < date_trunc('day',now() at time zone 'America/Los_Angeles')+interval '7 hours'");
+    }
+    const found=(await tx.query("SELECT * FROM outbox WHERE state='queued' AND channel=ANY($1::text[]) AND ($2::text IS NULL OR key=$2) AND ($3::text[] IS NULL OR key LIKE ANY($3::text[])) AND coalesce((payload->>'notBefore')::timestamptz,now())<=now() ORDER BY CASE WHEN key LIKE 'reply:%' OR key LIKE 'ack:%' THEN 0 WHEN key LIKE 'alert:%' OR key LIKE 'reminder:%' THEN 1 ELSE 2 END,id FOR UPDATE SKIP LOCKED LIMIT 1",[channels,key,keyPatterns])).rows[0];
     if (!found) return null;
+    if(found.channel==='text'&&!found.payload.bubbleDelivery&&Array.isArray(found.payload.bubbles)&&/^(reply|ack|daily|month-end|alert|follow):/.test(found.key)){
+     found.payload.bubbles=found.payload.bubbles.map(t=>t.replace(/(\$[\d,]+)\.00\b/g,'$1'));
+     await tx.query("UPDATE outbox SET payload=$3 WHERE owner_id=$1 AND id=$2",[found.owner_id,found.id,found.payload]);
+    }
     await tx.query("UPDATE outbox SET state='sending' WHERE owner_id=$1 AND id=$2",[found.owner_id,found.id]);
     return found;
   });

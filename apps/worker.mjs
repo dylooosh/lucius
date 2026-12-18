@@ -1,3 +1,5 @@
+import {combineBacklog,guardBackground,observe} from '../packages/operations.mjs';
+import {exclusions,muted,evening} from '../packages/contact-policy.mjs';
 import {tickFollowups,followGuard} from '../packages/followups.mjs';
 import{handleCodexConversation}from'../packages/codex-conversation.mjs';
 import{generateReminderWording}from'../packages/reminder-wording.mjs';
@@ -30,7 +32,7 @@ const refreshBankForReport=async()=>{
 };
 let activeJob=null;
 try{
- const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];
+ const owners=(await db.query('SELECT * FROM owners')).rows;if(owners.length!==1)throw Error('owner_configuration');let owner=owners[0];observe(auth,db,owner.id);
  if(config.launchCoordinator?.ownerApproved===true){
   const {facts}=await buildFinancialContext({db,owner});
   const launch=await coordinateLaunch(db,{config,owner,sourceFresh:alertSourceFresh(facts)});
@@ -49,7 +51,9 @@ try{
  try{await cleanVoiceTemps('/var/lib/lucius/voice-diagnostics',{olderThanMs:48*3600000});}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
- await scheduleReports(ledger,owner.id,new Date().toISOString(),{enabled:config.scheduledReports,regularSchedule:owner.settings.reportSchedule||{}});
+ const blocked=await exclusions(db,owner.id);
+ await scheduleReports(ledger,owner.id,new Date().toISOString(),{blocked,enabled:config.scheduledReports,regularSchedule:owner.settings.reportSchedule||{}});
+ await combineBacklog(db,owner.id);
  const job=await ledger.lease(new Date().toISOString(),new Date(Date.now()+300000).toISOString(),{kinds:['inbound_text','requested_update','delivery_probe',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder']:[]),...(config.alertPolicy?.enabled?['event_text','cash_flow_reconcile']:[]),...(config.scheduledReports?['daily','month-end','month-end-correction']:[])]});
  activeJob=job;
  if(job){
@@ -80,7 +84,9 @@ try{
 
  if(job.kind==='daily'&&(job.payload.date!==localDate(new Date())||!regularReportDay(job.payload.date,owner.settings.reportSchedule||{}))){await ledger.finish(job);message=null;}
  if(job.kind==='inbound_text'){
- const found=(await db.query('SELECT content FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
+ const found=(await db.query('SELECT content,created_at FROM messages WHERE owner_id=$1 AND id=$2',[owner.id,job.payload.messageId])).rows[0];if(!found)throw Error('message_missing');message=found.content;
+ if(job.payload.combined?.length)message=[message,...job.payload.combined].join('\n');
+ console.log(JSON.stringify({inboundQueueSeconds:(Date.now()-Date.parse(found.created_at))/1000}));
  if(/^connect lucius$/i.test(message.trim())){await ledger.finish(job);message=null;}
  if(message&&isWorkPause(message)){
   await pauseCallsForWork(db,{owner:owner.id,job});await ledger.finish(job);message=null;
@@ -90,6 +96,8 @@ try{
   await ledger.finish(job);message=null;
  }
  }
+ if(['month-end','month-end-correction','daily','requested_update'].includes(job.kind)&&!job.payload.ownerRequested&&muted(blocked,job.key,job.payload.date,job.payload.periodKey)){await ledger.finish(job);message=null;}
+ if(message&&['daily','month-end','month-end-correction'].includes(job.kind))await guardBackground(db,owner.id,job.kind);
  if(message){
  if(['daily','month-end','month-end-correction','requested_update'].includes(job.kind))await refreshBankForReport();
  owner=(await db.query('SELECT * FROM owners WHERE id=$1',[owner.id])).rows[0];
@@ -131,9 +139,21 @@ try{
  if(!job)try{await tickFollowups({db,owner,auth,config});}catch(error){console.log(JSON.stringify({followupHeld:error.code||'review_failed'}));}
  const transport={send:async({payload})=>{
  if(!Array.isArray(payload.bubbles)||!payload.bubbles.length)throw Error('unrendered_payload');
- const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
+ const started=Date.now();const {stdout}=await run('/usr/local/bin/linq',['messages','send',chat,'--message',payload.bubbles.join('\n\n'),'--json'],{timeout:60000,maxBuffer:1024*1024});console.log(JSON.stringify({transportMs:Date.now()-started}));const data=JSON.parse(stdout);return{id:data.message?.id||data.id};
  }};
  const delivery=await deliverOne(db,transport,{enabled:config.liveReplies,keyPatterns:['follow:%','reply:%','ack:%','setup:%','operational:%',...((config.remindersEnabled===true||config.reminderAcceptanceIds?.length)?['reminder:%']:[]),...(config.scheduledReports?['daily:%','month-end:%']:[]),...(config.alertPolicy?.enabled?['alert:text:%']:[])],beforeSend:async row=>{
+  const routine=row.payload.follow||row.payload.reportContext&&!row.payload.reportContext.ownerRequested||/^(daily|month-end):/.test(row.key);
+  if(routine&&muted(await exclusions(db,row.owner_id),row.key,row.payload.reportContext?.date,...row.payload.bubbles))return {allowed:false,cancel:true,reason:'muted_period'};
+  if(routine||row.payload.operational||row.payload.codexAttention){
+   const instant=new Date().toISOString(),quiet=alertQuietTime(instant,config.alertPolicy);
+   if(quiet.quiet){
+    const next=routine?evening(instant):row.payload.codexAttention?new Date(Date.parse(quiet.nextAllowedAt)+2*3600000).toISOString():quiet.nextAllowedAt;
+    row.payload.notBefore=next;
+    await db.query("UPDATE outbox SET payload=payload||jsonb_build_object('notBefore',$3::text) WHERE owner_id=$1 AND id=$2",[row.owner_id,row.id,next]);
+    return {allowed:false,reason:'quiet_hours'};
+   }
+  }
+  if(row.key.startsWith('operational:model:recovery:')&&(await db.query("SELECT 1 FROM messages WHERE owner_id=$1 AND direction='outbound' AND provider_key LIKE 'outbound:reply:%' AND created_at>to_timestamp($2::double precision/1000) LIMIT 1",[row.owner_id,row.key.split(':').at(-1)])).rows.length)return {allowed:false,cancel:true,reason:'reply_recovered'};
   if(row.payload.follow)return followGuard(db,row.owner_id,row.payload.follow);
   if(row.payload.reportContext?.phase==='daily'&&!row.payload.reportContext.ownerRequested&&row.payload.reportContext.date!==localDate(new Date()))return{allowed:false,cancel:true,reason:'expired_daily'};
   const reportGuard=await guardReportVersion(db,row);if(!reportGuard.allowed)return reportGuard;

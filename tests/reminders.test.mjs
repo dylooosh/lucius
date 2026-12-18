@@ -17,3 +17,17 @@ test('A reminder survives a worker restart, respects quiet hours, delivers once 
 test('Ambiguous, unconfirmed and past reminder times are rejected',()=>{
  for(const patch of [{dueAt:'tomorrow'},{timeConfirmed:false},{dueAt:'2020-01-01T00:00:00Z'},{dueAt:'2028-01-01T10:00:00'}])assert.throws(()=>validateReminder({text:'Synthetic reminder',dueAt:'2028-01-01T10:00:00Z',timeConfirmed:true,...patch},'2026-11-29T20:00Z'),/invalid_reminder/);
 });
+test('Same-time reminders share one delivery and either can still be cancelled',async()=>{
+ const db=new PGlite();try{
+  await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+  await db.query("INSERT INTO owners(id,settings) VALUES('owner',$1)",[{notificationPolicy:policy,remindersEnabled:true}]);
+  const ledger=new Ledger(db);
+  for(const id of ['a','b'])await db.query("INSERT INTO jobs(owner_id,id,key,kind,payload,due_at) VALUES('owner',$1,$1,'reminder',$2,'2030-01-01T20:00Z')",[id,{text:'Task '+id,requestedAt:'2030-01-01T20:00Z'}]);
+  const job=await ledger.lease('2030-01-01T20:00Z','2030-01-01T21:00Z',{kinds:['reminder']});
+  await queueReminderDelivery(db,{owner:'owner',job,policy,now:'2030-01-01T20:00Z'});
+  const get=async()=>(await db.query("SELECT payload FROM outbox WHERE key LIKE 'reminder:%' AND state='queued'")).rows;
+  assert.equal((await get())[0].payload.group.length,2);
+  await ledger.applyIntent({owner:'owner',messageId:'cancel',providerKey:'cancel',channel:'text',content:'cancel task a',expectedVersion:0,intent:{type:'cancel_reminder',reminderId:'a'}});
+  assert.deepEqual((await get())[0].payload.bubbles,['• Task b']);
+ }finally{await db.close();}
+});

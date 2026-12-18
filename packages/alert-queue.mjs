@@ -1,4 +1,5 @@
 import {randomUUID,createHash} from 'node:crypto';
+import {paymentName} from './transfers.mjs';
 import {money} from './finance.mjs';
 import {paymentAlertCandidates} from './alert-policy.mjs';
 export const paymentRevision=tx=>createHash('sha256').update(JSON.stringify([tx.id,tx.amountCents,tx.date,tx.merchant||null,tx.kind,!!tx.pending,!!tx.removed])).digest('hex');
@@ -17,6 +18,16 @@ export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFre
   const existingEvents=(await tx.query("SELECT id,evidence FROM events WHERE owner_id=$1 AND status='open' AND evidence->>'kind'='payment_review'",[owner])).rows;
   for(const event of existingEvents){
    if(eligible.has(event.evidence.transactionId))continue;
+   const pair=transactions.find(t=>t.id===event.evidence.transactionId&&!t.removed&&!t.pending&&t.kind==='internal_transfer'&&t.classification?.source==='unique_owned_account_pair');
+   if(pair){
+    const text='Did you initiate the '+money(pair.amountCents)+' transfer between your accounts dated '+pair.date+'?';
+    const update=await tx.query("UPDATE questions SET text=$3 WHERE owner_id=$1 AND event_id=$2 AND state IN ('open','deferred') AND text<>$3 RETURNING id",[owner,event.id,text]);
+    if(update.rows.length){
+     await tx.query("UPDATE jobs SET state='held',payload=payload||$3::jsonb WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state='queued'",[owner,event.id,{heldReason:'matched_transfer'}]);
+     await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->'alert'->>'eventId'=$2 AND state='queued'",[owner,event.id]);
+     changed=true;await tx.query("UPDATE events SET evidence=evidence||$3::jsonb WHERE owner_id=$1 AND id=$2",[owner,event.id,{merchant:'transfer between linked accounts',classificationUnresolved:false}]);}
+    continue;
+   }
    // Only a successful current-source reconciliation can withdraw an alert.
    // Missing source coverage must never look like an answered question.
    await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2",[owner,event.id]);
@@ -30,8 +41,8 @@ export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFre
    const existing=(await tx.query('SELECT status,evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,eventId])).rows[0];
    if(existing&&existing.status!=='open')continue;
    const revision=paymentRevision(transactions.find(t=>t.id===candidate.transactionId));
-   const evidence={kind:'payment_review',...candidate,paymentRevision:revision,observedAt:now};
-   const description=`${money(candidate.amountCents)} ${candidate.merchant||'payment'} on ${candidate.date}`;
+   const evidence={kind:'payment_review',...candidate,merchant:paymentName(candidate.merchant),paymentRevision:revision,observedAt:now};
+   const description=`${money(candidate.amountCents)} ${paymentName(candidate.merchant)||'payment'} on ${candidate.date}`;
    const inserted=await tx.query("INSERT INTO events(owner_id,id,logical_key,severity,evidence) VALUES($1,$2,$2,'important',$3) ON CONFLICT DO NOTHING RETURNING id",[owner,eventId,evidence]);
    if(inserted.rows.length){
     events++;

@@ -40,6 +40,17 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
 
 import voice_agent
 from lucius_diagnostics import call_metrics
+
+def peer_status(session):
+    call=getattr(session,'call',None)
+    peer=None
+    try:
+        state=call.getInfo().stateText
+        peer=False if not call.isActive() or state=='DISCONNECTED' else True if state=='CONFIRMED' else None
+    except Exception:
+        pass
+    return dict(peer=peer,rx=call_metrics(call).get('receivedPackets'))
+
 from lucius_tts import prewarm,synthesis_metrics
 from lucius_capture import capture_metrics
 from lucius_stt import recognition_metrics,reset_recognition_metrics
@@ -86,7 +97,7 @@ try:
             if command['action'] == 'listen':
                 reset_recognition_metrics()
                 text=session.listen(max_sec=15)
-                emit({'event':'heard','text':text,'ended':session.disconnected,'recognitionStatus':recognition_metrics().get('status','silence')})
+                emit({**peer_status(session),'event':'heard','text':text,'ended':session.disconnected,'recognitionStatus':recognition_metrics().get('status','silence')})
                 continue
             if command['action'] != 'speak' or len(command.get('text','')) > 5000:
                 raise ValueError('invalid_command')
@@ -94,7 +105,7 @@ try:
                 reset_recognition_metrics()
                 turn = session.speak_interruptible(command['text'],max_wait=15)
                 emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended')),'interrupted':bool(turn.get('interrupted')),'media':call_metrics(getattr(session,'call',None)),'timing':{**synthesis_metrics(),**capture_metrics(),**recognition_metrics(),'sttSeconds':_stt_seconds}})
-                emit({'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended')),'recognitionStatus':recognition_metrics().get('status','silence')})
+                emit({**peer_status(session),'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended')),'recognitionStatus':recognition_metrics().get('status','silence')})
             else:
                 session.speak(command['text'])
                 emit({'event':'spoke','id':command['id'],'ended':session.disconnected,'interrupted':False,'media':call_metrics(getattr(session,'call',None)),'timing':synthesis_metrics()})

@@ -20,3 +20,18 @@ test('A real question event from a desktop chat binds a reply, while another pen
  assert.equal(selectCodexRoute(args),'1234ABCD');
  assert.equal(selectCodexRoute({...args,pending:{candidates:['FFFFEEEE']}}),null);
 });
+test('Two delivered reminders survive listing, generic rephrasing and a named project exactly once',async()=>{
+ const {db,send}=await fixture();
+ try{
+  for(const id of ['a','b']){
+   await db.query("INSERT INTO jobs(owner_id,id,key,kind,payload,state,due_at) VALUES('owner',$1,$1,'reminder',$2,'done',now())",[id,{text:'Run task '+id}]);
+   await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state) VALUES('owner',$1,$1,'text',$2,'sent')",[id,{reminderId:id}]);
+   await db.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner',$1,'outbound:'||$1,'text','outbound','reminder')",[id]);
+  }
+  await send('Queue up both messages to Codex',clarify);
+  for(const msg of ['which projects?', 'show all chats','send a message to codex','which title?','the project'])await send(msg,clarify);
+  await send('Example Project',sendPlan);
+  const commands=(await db.query('SELECT body FROM codex_bridge.commands')).rows;
+  assert.equal(commands.length,1);assert.match(commands[0].body,/Run task a.*Run task b/s);
+ }finally{await db.close();}
+});

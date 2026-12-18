@@ -25,7 +25,13 @@ export async function queueReminderDelivery(db,{owner,job,policy,now=null,worker
   if(current.payload.text!==snapshot.payload.text)return {held:'reminder_changed'};
   const quiet=alertQuietTime(now||new Date().toISOString(),policy);
   if(quiet.quiet){await tx.query("UPDATE jobs SET state='queued',due_at=$4,lease_until=NULL,lease_token=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner,job.id,job.lease_token,quiet.nextAllowedAt]);return {held:'quiet_hours'};}
-  await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4) ON CONFLICT DO NOTHING",[owner,randomUUID(),'reminder:'+job.id,{bubbles,reminderId:job.id,wordingSource}]);
+  const peers=(await tx.query("SELECT id,payload FROM jobs WHERE owner_id=$1 AND kind='reminder' AND state='queued' AND due_at=$2 AND payload->>'requestedAt' IS NOT NULL AND coalesce(payload->>'context','')=$3 ORDER BY id FOR UPDATE SKIP LOCKED",[owner,current.due_at,current.payload.context||''])).rows.filter(x=>Date.parse(x.payload.requestedAt)===Date.parse(current.payload.requestedAt)&&!x.payload.private&&!current.payload.private).slice(0,4);
+  const group=peers.length?[current,...peers].map(x=>({id:x.id,text:cardSafeText(x.payload.text)})):null;
+  if(group){
+   bubbles=[group.map(x=>'• '+x.text).join('\n')];wordingSource='owner_text';
+   await tx.query("UPDATE jobs SET state='done',lease_until=NULL WHERE owner_id=$1 AND id=ANY($2::text[])",[owner,peers.map(x=>x.id)]);
+  }
+  await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4) ON CONFLICT DO NOTHING",[owner,randomUUID(),'reminder:'+job.id,{bubbles,reminderId:job.id,wordingSource,...(group?{group}:{})}]);
   await tx.query("UPDATE jobs SET state='done',lease_until=NULL,payload=$4 WHERE owner_id=$1 AND id=$2 AND lease_token=$3",[owner,job.id,job.lease_token,{...current.payload,deliveryWorker:workerId}]);
   return {queued:true};
  });

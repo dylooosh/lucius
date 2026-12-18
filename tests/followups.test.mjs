@@ -78,3 +78,14 @@ test('busy calls block before inference, cancellation cannot redraft, and invali
   assert.equal(calls,3);
  }finally{await db.close();}
 });
+test('a busy call does not block review of a late answer, even across a restart',async()=>{
+ const db=new PGlite();
+ try{
+  for(const f of ['001_core','003_delivery_status','005_followups'])await db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
+  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO followup_cursor(owner_id,through_at) VALUES('o',now()-interval '1 hour'); INSERT INTO messages VALUES('o','m','m','voice','inbound','Yes',now()-interval '10 minutes'); INSERT INTO jobs(owner_id,id,key,kind,state,payload,due_at,lease_until) VALUES('o','j','j','requested_call','running','{}',now(),now()+interval '10 minutes'); INSERT INTO followups(owner_id,id,wording,stage,due_day) VALUES('o','i','Is that right?','waiting','2027-03-10')");
+  let reviews=0;
+  for(let i=0;i<2;i++)await tickFollowups({db,owner:{id:'o'},now,config:{liveReplies:true,alertPolicy:policy},infer:async()=>{reviews++;return {output:[{content:[{type:'output_text',text:JSON.stringify({updates:[{index:0,status:'answered'}],newQuestions:[],opening:'Hello.'})}]}]};}});
+  assert.equal(reviews,1);assert.equal((await db.query('SELECT stage FROM followups')).rows[0].stage,'closed');
+  assert.equal((await db.query('SELECT * FROM outbox')).rows.length,0);
+ }finally{await db.close();}
+});

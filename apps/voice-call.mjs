@@ -3,7 +3,7 @@ import {nextVoiceEvent} from '../packages/voice-process.mjs';
 import{activeAlertCall,alertSourceFresh}from'../packages/alert-dispatch.mjs';
 import{formatSpeechText}from'../packages/voice-speech.mjs';
 import{requestedCallEligibility,renewActiveRequestedCall}from'../packages/requested-calls.mjs';
-import{ownerRequestedHangup,voiceInputAction}from'../packages/voice-policy.mjs';
+import{ownerRequestedHangup,peerMonitor}from'../packages/voice-policy.mjs';
 import{refreshCommittedVoiceReply}from'../packages/voice-commit.mjs';
 import{finishVoiceProcess}from'../packages/voice-process.mjs';
 import{holdVoiceTemp}from'../packages/voice-temp.mjs';
@@ -81,6 +81,7 @@ try{
  await recoverInterruptedSends(db,{channels:['voice']});
  const key=await readFile('/etc/lucius/credential.key'),auth=new EncryptedCredentialStore('/var/lib/lucius/auth',key);
  currentAuth=auth;
+ const {observe}=await import('../packages/operations.mjs');observe(auth,db,owner.id);
  const sipStore=new EncryptedCredentialStore('/var/lib/lucius/sip-auth',key),sip=await sipStore.withLock(()=>sipStore.read());
  if(sip.callee!==cfg.sipCallee)throw Error('unexpected_voice_destination');
  if(audioCheck){feedbackQuestion={id:'voice-check:'+randomUUID(),text:'How do I sound now?'};await db.query("INSERT INTO questions(owner_id,id,state,text) VALUES($1,$2,'open',$3)",[owner.id,feedbackQuestion.id,feedbackQuestion.text]);}
@@ -96,8 +97,8 @@ try{
  if(requestedId)requestMonitor=setInterval(async()=>{
   if(requestMonitorBusy||closed)return;requestMonitorBusy=true;
   try{
-   const row=(await db.query('SELECT state FROM jobs WHERE owner_id=$1 AND id=$2',[owner.id,requestedId])).rows[0];
-   if(row?.state==='cancelled'){try{process.kill(-child.pid,'SIGTERM');}catch{}}
+   const row=(await db.query('SELECT state FROM jobs WHERE owner_id=$1 AND id=$2 AND lease_token=$3',[owner.id,requestedId,requestLease])).rows[0];
+   if(row?.state!=='running'){try{process.kill(-child.pid,'SIGTERM');}catch{}}
    else if(row?.state==='running'&&Date.now()-lastLeaseRenewal>=15000){
     await renewActiveRequestedCall(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease});
     lastLeaseRenewal=Date.now();
@@ -115,7 +116,7 @@ try{
    if(requestMonitorBusy||closed)return;requestMonitorBusy=true;
    try{
     const current=(await db.query('SELECT settings FROM owners WHERE id=$1',[owner.id])).rows[0];
-    if(current.settings.callsOptOut||(!outcome.connected&&!(await alertCallCheck()).allowed)){try{process.kill(-child.pid,'SIGTERM');}catch{}}
+    if(!(await db.query("SELECT 1 FROM jobs WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,alertId,alertLease])).rows.length||current.settings.callsOptOut||(!outcome.connected&&!(await alertCallCheck()).allowed)){try{process.kill(-child.pid,'SIGTERM');}catch{}}
     else if(Date.now()-lastLeaseRenewal>=15000){
      await db.query("UPDATE jobs SET lease_until=$4 WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND kind='event_call' AND state='running'",[owner.id,alertId,alertLease,new Date(Date.now()+90000).toISOString()]);lastLeaseRenewal=Date.now();
     }
@@ -125,6 +126,7 @@ try{
  }
  if(requestedId&&!(await requestedCallEligibility(db,{owner:owner.id,jobId:requestedId,leaseToken:requestLease})).allowed)throw Error('call_request_cancelled');
  child.stdin.write(JSON.stringify({...sip,publicIp:cfg.publicIp,audioCheck,piperVoice:cfg.piperVoice,streamSpeech:cfg.streamSpeech,assistantSpeechTrace:speechTraceDirectory,warmup:audioCheck||pathCheck?[]:[formatSpeechText(opening.reply)]})+'\n');
+ const monitor=peerMonitor();
  for(;;){
   const event=await nextVoiceEvent(next);if(event.event==='dialing'){console.log(JSON.stringify({voiceDialing:true}));continue;}
   if(event.event==='ended'){outcome={...outcome,reason:event.reason,sipStatus:event.sipStatus||null,sipState:event.sipState??null,phase:event.phase||null,errorType:event.errorType||null};console.log(JSON.stringify({voiceOutcome:outcome}));break;}
@@ -149,7 +151,7 @@ try{
    if((await deliver(outKey,true)).uncertain)break;
   }
   if(event.event!=='heard')continue;
-  const inputAction=voiceInputAction(event);
+  const inputAction=monitor(event);
   if(inputAction==='ended')break;
   if(inputAction!=='message'){
    if(inputAction==='clarify'){
