@@ -89,3 +89,10 @@ test('a busy call does not block review of a late answer, even across a restart'
   assert.equal((await db.query('SELECT * FROM outbox')).rows.length,0);
  }finally{await db.close();}
 });
+test('unrelated activity cannot postpone every unasked purchase indefinitely',()=>{
+ const items=['initial','waiting'].map(stage=>({stage,question_id:'purpose:'+stage,due_day:'2027-03-14'}));
+ applyReview(items,[{direction:'inbound',content:'How are we doing?',created_at:now}],{updates:[],newQuestions:[]},now);
+ assert.deepEqual(items.map(i=>i.due_day),['2027-03-14','2027-03-14']);
+ applyReview(items,[{direction:'inbound',content:'Ask tomorrow',created_at:now}],{updates:[{index:0,status:'deferred',untilDay:'2027-03-15'}],newQuestions:[]},now);
+ assert.equal(items[0].due_day,'2027-03-15');
+});

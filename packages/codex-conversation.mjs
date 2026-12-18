@@ -82,7 +82,10 @@ export async function reminderPair(db,owner,at){
  let sources=[];
  {
   const deliveries=(await db.query("SELECT o.payload,m.created_at FROM messages m LEFT JOIN outbox o ON m.owner_id=o.owner_id AND m.direction='outbound' AND o.state='sent' AND m.provider_key='outbound:'||o.key WHERE m.owner_id=$1 AND m.channel='text' AND m.created_at<$2 AND m.created_at>$2::timestamptz-interval '4 hours' ORDER BY m.created_at DESC LIMIT 2",[owner,at])).rows;
-  if(!deliveries[0]?.payload?.group&&deliveries.length===2&&new Date(deliveries[0].created_at)-new Date(deliveries[1].created_at)>120000)return [];
+  if(!deliveries[0]?.payload?.group&&deliveries.length===2){
+   const gap=new Date(deliveries[0].created_at)-new Date(deliveries[1].created_at);
+   if(!(gap>0&&gap<=120000))return [];
+  }
   const ids=[];
   for(const {payload} of deliveries){
    if(!payload?.reminderId)break;

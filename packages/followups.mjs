@@ -34,6 +34,9 @@ export function applyReview(items,messages,plan,now){
  const tomorrow=nextDay(now);
  const lastInbound=messages.findLast(m=>m.direction==='inbound');
  if(lastInbound)for(const item of items){
+  // A new inbound message cancels escalation for a delivered or in-flight
+  // batch. It must not move an unrelated, still-unasked item forward daily.
+  if(['initial','waiting'].includes(item.stage)&&!item.batch)continue;
   item.stage=item.stage==='initial'?'initial':'waiting';
   item.due_day=[item.due_day,nextDay(lastInbound.created_at)].sort().at(-1);
   item.batch=null;
@@ -47,7 +50,8 @@ export function applyReview(items,messages,plan,now){
   }
   if(status==='deferred'&&lastInbound){
    const valid=/^\d{4}-\d\d-\d\d$/.test(untilDay)&&Number.isFinite(Date.parse(untilDay))&&new Date(untilDay).toISOString().startsWith(untilDay);
-   if(valid&&untilDay>item.due_day)item.due_day=untilDay;
+   const resume=valid?untilDay:nextDay(lastInbound.created_at);
+   if(resume>item.due_day)item.due_day=resume;
   }
   // The model cannot dismiss a ledger question or change classification.
   if(!item.question_id&&lastInbound&&['answered','irrelevant'].includes(status))item.stage='closed';
@@ -195,6 +199,7 @@ export function callWindow({now,policy,settings,reservations}){
 export async function checkFollowCall(db,{owner,job,policy,liveCalls,now,excludeReservation,sourceFresh}){
  const follow=job.payload.follow;
  const current=await followGuard(db,owner.id,follow,now,'sent');
+ if(owner.settings.callsPausedDate===localDate(now))return {allowed:false,reason:'work_pause_today'};
  if(!current.allowed||owner.settings.callsOptOut)return {allowed:false,reason:'resolved_or_deferred'};
  const reservations=(await db.query("SELECT detail FROM audit_log WHERE owner_id=$1 AND action='alert_call_reserved' AND source_id<>$2",[owner.id,excludeReservation||''])).rows.map(r=>r.detail);
  if(!liveCalls||!sourceFresh&&current.rows.some(r=>r.id.startsWith('purpose:')||r.id.startsWith('alert:'))||!callWindow({now,policy,settings:owner.settings,reservations}))return {allowed:false,reason:'followup_pause'};

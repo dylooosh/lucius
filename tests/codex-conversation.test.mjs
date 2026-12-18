@@ -28,7 +28,7 @@ test('Two delivered reminders survive listing, generic rephrasing and a named pr
    await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state) VALUES('owner',$1,$1,'text',$2,'sent')",[id,{reminderId:id}]);
    await db.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner',$1,'outbound:'||$1,'text','outbound','reminder')",[id]);
   }
-  await db.exec("UPDATE messages SET created_at=created_at-interval '41 minutes'");
+  await db.exec("UPDATE messages SET created_at=now()-interval '41 minutes'+case when id='b' then interval '14 seconds' else interval '0 seconds' end");
   await send('Queue up both messages to Codex',clarify);
   for(const msg of ['which projects?', 'show all Codex chat options','send a message to codex','which title?','the project'])await send(msg,clarify);
   await send('Example Project',sendPlan);

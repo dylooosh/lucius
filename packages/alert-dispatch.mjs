@@ -29,6 +29,11 @@ export async function checkAlert(db,{owner,job,policy,transactions,forecasts=[],
 export async function rescheduleAlert(db,job,{reason,retryAt},now=new Date().toISOString()){
  // Quiet hours and source outages do not consume network-attempt budgets.
  const retry=retryAt||new Date(Date.parse(now)+15*60000).toISOString();
+ if(job.kind==='event_call'&&reason!=='quiet_hours'){
+  const first=job.payload?.originalCallDue||job.due_at;
+  if(Date.parse(retry)-new Date(first).getTime()>3600000)return db.query("UPDATE jobs SET state='held',lease_until=NULL,lease_token=NULL,payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running' AND payload->>'dispatchStartedAt' IS NULL",[job.owner_id,job.id,job.lease_token,{heldReason:'expired_call_window',lastBlock:reason}]);
+  await db.query("UPDATE jobs SET payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token,{originalCallDue:first,lastBlock:reason}]);
+ }
  return db.query("UPDATE jobs SET state='queued',due_at=$4,lease_token=NULL,lease_until=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running' AND payload->>'dispatchStartedAt' IS NULL",[job.owner_id,job.id,job.lease_token,retry]);
 }
 

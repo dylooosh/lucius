@@ -75,3 +75,16 @@ test('a communication preference and a clear debit commit together, ambiguous cr
   assert.deepEqual((await db.query('SELECT transaction_id FROM transaction_annotations')).rows,[{transaction_id:'purchase'}]);
  }finally{await db.close();}
 });
+test('postponements cannot refresh an overdue call indefinitely',async()=>{
+ const {rescheduleAlert}=await import('../packages/alert-dispatch.mjs');
+ const db=new PGlite();try{
+  await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));
+  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO jobs(owner_id,id,key,kind,state,lease_token,payload,due_at) VALUES('o','call','call','event_call','running','l','{}','2030-04-01T16:00Z')");
+  const get=async()=>(await db.query('SELECT * FROM jobs')).rows[0];
+  await rescheduleAlert(db,await get(),{reason:'current_source_unavailable'},'2030-04-01T16:00Z');
+  assert.equal((await get()).state,'queued');
+  await db.exec("UPDATE jobs SET state='running',lease_token='new'");
+  await rescheduleAlert(db,await get(),{reason:'current_source_unavailable'},'2030-04-01T16:55Z');
+  assert.equal((await get()).payload.heldReason,'expired_call_window');
+ }finally{await db.close();}
+});
