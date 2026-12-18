@@ -27,7 +27,7 @@ export function focusPacket(packet,message,refs){
  const recent=p.recentTransactions||[];
  const words=String(message).toLowerCase().match(/[a-z]{4,}/g)||[];
  p.recentTransactions=recent.filter((t,i)=>i<8||words.some(w=>t.merchant?.toLowerCase().includes(w))||p.questions.some(q=>q.id==='purpose:'+t.id)||t.id===p.activeAlert?.transactionId);
- const keep=new Set(p.recentTransactions.map(t=>t.id));
+ const keep=new Set([...p.recentTransactions,...(p.spendingReview?.entries||[])].map(t=>t.id));
  for(const key of Object.keys(refs))if(key.startsWith('transaction.')&&!keep.has(key.slice(12,-7)))delete refs[key];
  p.annotations=(p.annotations||[]).filter((a,i)=>i<4||keep.has(a.transaction_id));
  p.resolvedAnswers=p.resolvedAnswers?.slice(-5);

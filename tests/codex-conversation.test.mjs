@@ -28,10 +28,20 @@ test('Two delivered reminders survive listing, generic rephrasing and a named pr
    await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state) VALUES('owner',$1,$1,'text',$2,'sent')",[id,{reminderId:id}]);
    await db.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner',$1,'outbound:'||$1,'text','outbound','reminder')",[id]);
   }
+  await db.exec("UPDATE messages SET created_at=created_at-interval '41 minutes'");
   await send('Queue up both messages to Codex',clarify);
-  for(const msg of ['which projects?', 'show all chats','send a message to codex','which title?','the project'])await send(msg,clarify);
+  for(const msg of ['which projects?', 'show all Codex chat options','send a message to codex','which title?','the project'])await send(msg,clarify);
   await send('Example Project',sendPlan);
   const commands=(await db.query('SELECT body FROM codex_bridge.commands')).rows;
   assert.equal(commands.length,1);assert.match(commands[0].body,/Run task a.*Run task b/s);
+ }finally{await db.close();}
+});
+test('A shared project name alone cannot bind a yes to a hidden chat',async()=>{
+ const {db,send}=await fixture();
+ try{
+  await db.exec("INSERT INTO codex_bridge.routes(code,project) VALUES('DEADBEEF','Example Project')");
+  await send('Tell Codex to review Example Project.',{...clarify,candidates:['A1B2C3D4'],reply:'Do you mean Example Project?'});
+  await assert.rejects(send('yes',sendPlan),/unconfirmed_codex_destination/);
+  assert.equal((await db.query('SELECT * FROM codex_bridge.commands')).rows.length,0);
  }finally{await db.close();}
 });

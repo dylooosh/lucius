@@ -98,8 +98,8 @@ export async function buildFinancialContext({db,owner,reportDate,channel='text'}
  // Unresolved entries can be older than the bounded recent-history list. Keep
  // their identifying facts available so a natural question can name the actual
  // dated payment and amount without copying a fixed backend question template.
- for(const t of unresolved)refs['transaction.'+t.id+'.amount']=money(t.amountCents);
- context.spendingReview={needsOwnerInput:ownerReviewQuestions.length,unresolvedEntries:unresolved.length,entries:unresolved.map(t=>({id:t.id,date:t.date,merchant:t.merchant,amountCents:t.amountCents,category:t.category})),questionIds:ownerReviewQuestions.map(q=>q.id),automaticallyClassified:cc.posted-cc.unresolved,estimatedRoutinePurchases:txs.filter(t=>!t.removed&&!t.pending&&t.date>=window.start&&t.date<window.end&&t.classification?.estimated).length,feedIssues:coverage.filter(c=>c.stale||c.error||!c.initialized).length};
+ for(const t of unresolved)refs['transaction.'+t.id+'.amount']=money(Math.abs(t.amountCents));
+ context.spendingReview={needsOwnerInput:ownerReviewQuestions.length,unresolvedEntries:unresolved.length,entries:unresolved.map(t=>({id:t.id,date:t.date,merchant:paymentName(t.merchant),amountCents:t.amountCents,category:t.category})),questionIds:ownerReviewQuestions.map(q=>q.id),automaticallyClassified:cc.posted-cc.unresolved,estimatedRoutinePurchases:txs.filter(t=>!t.removed&&!t.pending&&t.date>=window.start&&t.date<window.end&&t.classification?.estimated).length,feedIssues:coverage.filter(c=>c.stale||c.error||!c.initialized).length};
  return {context,refs,facts,questions,transactions:txs};
 }
 export async function planReply({db,owner,auth,message,reportDate,channel='text',model='gpt-6.2-sol',infer=generate,conversationPhase='normal',channelCapabilities={},voiceSession={},committedChange=null,alertScope=null,simulation=null,analysisResults=[],requestedUpdate=false,readDepth=0,refreshForReport=null}){
