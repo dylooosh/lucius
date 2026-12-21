@@ -22,7 +22,7 @@ export async function handleAlertCall({db,ledger,owner,job,config,run}){
  const {facts,transactions,context}=await buildFinancialContext({db,owner});
  const claim=await claimAlertCall(db,{owner,job,policy:config.alertPolicy,transactions,forecasts:context.cashFlow.accounts,sourceFresh:alertSourceFresh(facts),liveCalls:config.liveCalls});
  if(!claim.allowed){
-  if(['quiet_hours','current_source_unavailable','pending_owner_message','followup_pause'].includes(claim.reason))await rescheduleAlert(db,job,claim);
+  if(['quiet_hours','current_source_unavailable','pending_owner_message','call_cooldown'].includes(claim.reason))await rescheduleAlert(db,job,claim);
   else await db.query("UPDATE jobs SET state='held',lease_until=NULL,payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token,{heldReason:claim.reason||'ineligible_call'}]);
   return {held:claim.reason};
  }

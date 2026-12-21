@@ -1,3 +1,4 @@
+import {linkRepaidCredit} from './repaid.mjs';
 import{reminderWhen}from'./reminder-confirmation.mjs';
 import{saveTransactionCategory}from'./transaction-categories.mjs';
 import{saveCashFlow,deleteCashFlow,confirmCashFlowCoverage,confirmAvailableBalance,confirmCashFlowBasis}from'./cash-flow-schedules.mjs';
@@ -89,6 +90,10 @@ export class Ledger {
         await tx.query('INSERT INTO rule_revisions VALUES($1,$2,$3,$4)',[owner,ruleId,expectedVersion+1,definition]);
       };
       if(intent.type==='annotate_transactions'&&intent.guideline)await saveGuideline(intent.guideline);
+      const repaid=new Map();
+      function recordCredit(groupId,transactionId){
+       if(groupId)repaid.set(groupId,[...(repaid.get(groupId)||[]),transactionId]);
+      }
       if(intent.type==='confirm_available_balance'){
         await confirmAvailableBalance(tx,{owner,intent,sourceMessage:messageId});ackPayload={bubbles:['Saved your confirmed available balance, with its as-of time.']};
       }else if(intent.type==='confirm_cash_flow_basis'){
@@ -138,6 +143,7 @@ export class Ledger {
           if((intent.purpose==='refund'||intent.purpose==='income')&&transaction.amountCents>=0)throw Error('purpose_sign_mismatch');
           if(intent.purpose==='spending'&&transaction.amountCents<0)throw Error('purpose_sign_mismatch');
           await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,transactionId,intent.purpose,messageId,expectedVersion+1]);
+          recordCredit(intent.reimbursementGroupId,transactionId);
         }
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,intent.questionId,intent.answer]);
         await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=(SELECT event_id FROM questions WHERE owner_id=$1 AND id=$2) AND status='open'",[owner,intent.questionId]);
@@ -156,6 +162,7 @@ export class Ledger {
         if((annotation.purpose==='refund'||annotation.purpose==='income')&&transaction.amountCents>=0)throw Error('purpose_sign_mismatch');
         if(annotation.purpose==='spending'&&transaction.amountCents<0)throw Error('purpose_sign_mismatch');
         await tx.query('INSERT INTO transaction_annotations VALUES($1,$2,$3,$4,$5)',[owner,annotation.transactionId,annotation.purpose,messageId,expectedVersion+1]);
+        recordCredit(annotation.reimbursementGroupId,annotation.transactionId);
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,'purpose:'+annotation.transactionId,content]);
         await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+annotation.transactionId]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+annotation.transactionId]);
@@ -195,6 +202,7 @@ export class Ledger {
         await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{callsOptOut}','true'::jsonb) WHERE id=$1",[owner]);
         await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND kind IN ('call','requested_call','event_call') AND state IN ('queued','running')",[owner]);
       }
+      for(const [groupId,transactionIds] of repaid)await linkRepaidCredit(tx,{owner,transactionIds,groupId,version:expectedVersion+1});
       if(intent.category!==undefined)await saveTransactionCategory(tx,{owner,intent,sourceMessage:messageId,version:expectedVersion+1});
       // A newly confirmed exclusion withdraws the associated payment review
       // immediately, before the next background bank reconciliation runs.

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
-import {tickFollowups,applyReview,callWindow,afternoon,nextDay,followGuard,finishFollowCall} from '../packages/followups.mjs';
+import {checkFollowCall,tickFollowups,applyReview,callWindow,afternoon,nextDay,followGuard,finishFollowCall} from '../packages/followups.mjs';
 import {deliverOne} from '../packages/delivery.mjs';
 const policy={enabled:true,callCap:3,callCooldownMs:3600000,textThresholdCents:10500,callThresholdCents:20500,thresholdComparison:'strictly_greater_than',quietHours:{timeZone:'America/Los_Angeles',startMinute:0,endMinute:420},quietHoursBypass:false,excludedKinds:['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer']};
 const now=new Date('2027-03-14T22:00:00Z');
@@ -19,16 +19,16 @@ test('Pacific next afternoon spans DST and shares quiet time, cooldown, work pau
 });
 test('partial answer, unrelated text, postponement, mandatory purchase and exact quotes',()=>{
  const items=['A','B','C'].map(wording=>({wording,stage:'sent',due_day:'2027-03-14'}));items[2].question_id='purpose:c';
- const messages=[{direction:'inbound',content:'A yes, B next week',created_at:now},{direction:'outbound',content:'Which project?',created_at:now}];
+ const messages=[{direction:'inbound',content:'A yes, B next week',created_at:now},{direction:'outbound',channel:'text',attention:{kind:'question',route:'EXAMPLE'},content:'Which project?',created_at:now}];
  applyReview(items,messages,{updates:[{index:0,status:'answered'},{index:1,status:'deferred',untilDay:'2027-03-21'},{index:2,status:'irrelevant'}],newQuestions:[{message:1,quote:'Which project?'},{message:1,quote:'Invented?'},{message:0,quote:'A yes'}]},now);
- assert.equal(items.length,4);assert.equal(items[0].stage,'closed');assert.equal(items[1].due_day,'2027-03-21');assert.equal(items[2].stage,'waiting');assert.equal(items[2].due_day,'2027-03-15');
+ assert.equal(items.length,4);assert.equal(items[0].stage,'closed');assert.equal(items[1].due_day,'2027-03-21');assert.equal(items[2].stage,'sent');assert.equal(items[2].due_day,'2027-03-14');
 });
 test('real outbox, partial delivery holds calls, confirmed delivery anchors call, one retry and late reply blocks dial',async()=>{
  const db=new PGlite();
  try{
  const migrate=async f=>db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
  await migrate('001_core');await migrate('003_delivery_status');
- await db.exec("CREATE ROLE lucius; INSERT INTO owners(id) VALUES('o'); INSERT INTO questions(owner_id,id,text,state) VALUES('o','purpose:one','What was the payment for?','open')");
+ await db.exec("CREATE ROLE lucius; INSERT INTO owners(id) VALUES('o'); INSERT INTO questions(owner_id,id,text,state) VALUES('o','purpose:one','Can you identify this deposit?','open')");
  await migrate('005_followups');
  const tick=()=>tickFollowups({db,owner:{id:'o'},now,config:{liveReplies:true,liveCalls:true,alertPolicy:policy},infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({opening:'Afternoon, a quick question.',updates:[],newQuestions:[]})}]}]})});
  const rows=async sql=>(await db.query(sql)).rows;
@@ -82,7 +82,7 @@ test('a busy call does not block review of a late answer, even across a restart'
  const db=new PGlite();
  try{
   for(const f of ['001_core','003_delivery_status','005_followups'])await db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
-  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO followup_cursor(owner_id,through_at) VALUES('o',now()-interval '1 hour'); INSERT INTO messages VALUES('o','m','m','voice','inbound','Yes',now()-interval '10 minutes'); INSERT INTO jobs(owner_id,id,key,kind,state,payload,due_at,lease_until) VALUES('o','j','j','requested_call','running','{}',now(),now()+interval '10 minutes'); INSERT INTO followups(owner_id,id,wording,stage,due_day) VALUES('o','i','Is that right?','waiting','2027-03-10')");
+  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO followup_cursor(owner_id,through_at) VALUES('o',now()-interval '1 hour'); INSERT INTO messages VALUES('o','m','m','voice','inbound','Yes',now()-interval '10 minutes'); INSERT INTO jobs(owner_id,id,key,kind,state,payload,due_at,lease_until) VALUES('o','j','j','requested_call','running','{}',now(),now()+interval '10 minutes'); INSERT INTO followups(owner_id,id,wording,stage,due_day,attention) VALUES('o','i','Is that right?','waiting','2027-03-10',jsonb_build_object('kind','question','route','EXAMPLE'))");
   let reviews=0;
   for(let i=0;i<2;i++)await tickFollowups({db,owner:{id:'o'},now,config:{liveReplies:true,alertPolicy:policy},infer:async()=>{reviews++;return {output:[{content:[{type:'output_text',text:JSON.stringify({updates:[{index:0,status:'answered'}],newQuestions:[],opening:'Hello.'})}]}]};}});
   assert.equal(reviews,1);assert.equal((await db.query('SELECT stage FROM followups')).rows[0].stage,'closed');
@@ -95,4 +95,30 @@ test('unrelated activity cannot postpone every unasked purchase indefinitely',()
  assert.deepEqual(items.map(i=>i.due_day),['2027-03-14','2027-03-14']);
  applyReview(items,[{direction:'inbound',content:'Ask tomorrow',created_at:now}],{updates:[{index:0,status:'deferred',untilDay:'2027-03-15'}],newQuestions:[]},now);
  assert.equal(items[0].due_day,'2027-03-15');
+});
+test('one bubble anchors one call, unrelated conversation and partial resolution leave only the verified outstanding item',async()=>{
+ const db=new PGlite(),owner={id:'o',settings:{}};
+ try{
+ for(const f of ['001_core','003_delivery_status','005_followups'])await db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
+ await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO questions(owner_id,id,text,state) VALUES('o','alert:a','Did you initiate the $175.00 transfer between your accounts dated 2027-03-10?','open'),('o','purpose:b','What was the $27 purchase for?','open')");
+ const tick=()=>tickFollowups({db,owner,now,config:{liveReplies:true,liveCalls:true,alertPolicy:policy},infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({opening:'Afternoon.',updates:[],newQuestions:[],phrasing:[{index:0,template:'Did you make the {{payment}}?'}]})}]}]})});
+ await tick();await db.exec("UPDATE followups SET stage='waiting',due_day='2027-03-14'");await tick();
+ let n=0;
+ await deliverOne(db,{send:async()=>({id:'p'+(++n)})},{enabled:true,beforeSend:r=>followGuard(db,'o',r.payload.follow,now)});
+ assert.equal(n,1);
+ await db.exec("INSERT INTO message_delivery(owner_id,provider_id,stage,delivered_at) VALUES('o','p1','delivered','2027-03-14 22:00Z'); UPDATE questions SET state='answered' WHERE id='purpose:b';INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('o','new','linq:new','text','inbound','How was my week?'); UPDATE followup_cursor SET through_at=now()-interval '10 minutes'");
+ await new Promise(r=>setTimeout(r,5));await tick();await tick();
+ const jobs=(await db.query('select * from jobs')).rows;
+ assert.equal(jobs.length,1);const job=jobs[0];
+ assert.equal(job.due_at.toISOString(),'2027-03-15T00:00:00.000Z');
+ const check=()=>checkFollowCall(db,{owner,job,policy,now:job.due_at.toISOString(),sourceFresh:false,liveCalls:true});
+ const result=await check();assert.deepEqual(result.followIds,['alert:a']);assert.match(result.followQuestions[0],/\$175 transfer between your accounts on Mar 10/);
+ owner.settings.callsPausedDate='2027-03-14';assert.equal((await check()).reason,'work_pause_today');
+ await db.exec("UPDATE jobs SET state='held',payload=payload||'{\"heldReason\":\"work_pause_today\"}'::jsonb");await tick();
+ assert.deepEqual((await db.query("select stage,due_day::text as day from followups where id='alert:a'")).rows,[{stage:'waiting',day:'2027-03-15'}]);
+ }finally{await db.close();}
+});
+test('personal conversation is never a follow-up source',()=>{
+ const items=[];applyReview(items,['voice','text'].map(channel=>({channel,direction:'outbound',content:'How are you?',created_at:now})),{updates:[],newQuestions:[0,1].map(message=>({message,quote:'How are you?'}))},now);
+ assert.deepEqual(items,[]);
 });

@@ -64,7 +64,7 @@ export async function claimAlertCall(db,{owner,job,policy,transactions,forecasts
   if(!check.allowed||!check.call)return {...check,allowed:false,reason:check.reason||'call_policy_limit'};
   // Owner row serializes reservations across workers. Even an unknown/missed
   // provider outcome consumes a slot and this event can never auto-redial.
-  await tx.query('UPDATE jobs SET payload=$3 WHERE owner_id=$1 AND id=$2',[owner.id,job.id,{...active.payload,dispatchStartedAt:now}]);
+  await tx.query('UPDATE jobs SET payload=$3 WHERE owner_id=$1 AND id=$2',[owner.id,job.id,{...active.payload,dispatchStartedAt:now,...(check.followIds?{followIds:check.followIds}:{})}]);
   await tx.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail,created_at) VALUES($1,$2,'alert_call_reserved',$3,$4,$5)",[randomUUID(),owner.id,job.id,{localDate:localDate(now),reservedAt:now,eventId:job.payload.eventId},now]);
   return {...check,allowed:true};
  });

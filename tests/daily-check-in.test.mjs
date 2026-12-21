@@ -48,8 +48,8 @@ test('The actual daily inference path receives sent-report changes and rejects m
   await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload,state) VALUES('owner','prior','daily:2026-11-10','text',$1,'sent')",[{snapshotId:'prior',bubbles:['Synthetic accepted review']}]);
   const owner=(await db.query('SELECT * FROM owners')).rows[0],args={db,owner,message:'Write the daily check-in',conversationPhase:'daily',reportDate:'2026-11-11'};let packet;
   const answer=bubbles=>async(_auth,request)=>{packet=JSON.parse(request.input[1].content);return {output:[{content:[{type:'output_text',text:JSON.stringify({bubbles,intent_json:null})}]}]};};
-  const plan=await planReply({...args,infer:answer(['Spending {{spending}} against {{budget}}; {{remaining}} remains.','{{consumed}} consumed and {{calendar}} of the month elapsed.'])});
-  assert.equal(plan.bubbles.length,2);assert.equal(packet.data.dailyCheckIn.comparison.available,true);assert.equal(packet.renderFacts['daily.spendingChange'],'$0.00');
+  const plan=await planReply({...args,infer:answer(['{{postedSubtotal}} against {{budget}}, {{month.used}} used, {{calendar}} elapsed, {{month.gap}}.','{{week.posted}} of {{week.allowance}}, {{week.used}} used, {{week.elapsed}} elapsed, {{week.gap}}.'])});
+  assert.equal(plan.bubbles.length,2);assert.equal(packet.data.dailyCheckIn.comparison.available,true);assert.equal(packet.renderFacts['month.used'],'70%');assert.equal(packet.renderFacts.consumed,undefined);
   await assert.rejects(planReply({...args,infer:answer(['A quiet day.'])}),/daily_summary_missing_required_fact/);
   await assert.rejects(planReply({...args,infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['Synthetic report'],intent_json:JSON.stringify({type:'stop_calls'})})}]}]})}),/unexpected_report_mutation/);
  }finally{await db.close();}

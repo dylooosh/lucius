@@ -22,13 +22,13 @@ export function position(facts,rows,accounts,rules=[]){
   'week.posted':money(weekSpend),'week.allowance':money(weekly),'week.used':pct(weekSpend,weekly),'week.elapsed':pct(elapsed,end-start+1),'week.gap':gap(weekSpend-Math.round(budget*elapsed/days))
  });
  const groups=[];
- for(const {definition:d,revoked_at} of rules){
+ for(const {id,definition:d,revoked_at} of rules){
   if(revoked_at||d.action!=='reimbursement_group')continue;
   const purchases=active.filter(t=>!t.pending&&t.kind==='spending'&&d.purchases.includes(t.id));
   const repayments=active.filter(t=>!t.pending&&t.kind==='refund'&&d.credits.includes(t.id));
   if(purchases.length!==d.purchases.length||repayments.length!==d.credits.length)continue;
   const base='repaid.'+groups.length+'.';
-  groups.push({merchant:d.merchant,base,purchases:purchases.length,credits:repayments.length});
+  groups.push({groupId:id,merchant:d.merchant,base,purchases:purchases.length,credits:repayments.length});
   refs[base+'gross']=money(sum(purchases));refs[base+'received']=money(-sum(repayments));refs[base+'net']=money(sum(purchases)+sum(repayments));
  }
  return {refs,groups,carPairs:unique.filter(x=>inMonth(x.debit)).map(x=>({date:x.debit.date,loanEntries:x.legs.length,total:money(x.debit.amountCents)})),carAmbiguous,weeklyBasis:'Monday to Sunday within this month, prorated by calendar days. Estimate only.'};
@@ -44,14 +44,8 @@ export function changeSince(facts,prior,rows){
  return refs;
 }
 export function localParagraphs(bubbles){
- return bubbles.flatMap(b=>{
-  const out=[];
-  for(const {segment} of new Intl.Segmenter('en',{granularity:'sentence'}).segment(b)){
-   const part=segment.trim(),last=out.at(-1);
-   if(last&&last.split(/\s+/).length+part.split(/\s+/).length<=30&&!(/\{\{(?:consumed|postedConsumed|calendar)/.test(part)&&/\{\{budget/.test(last)))out[out.length-1]+=' '+part;
-   else if(part)out.push(part);
-  }
-  return out;
- });
+ // Preserve authored paragraphs. The only fallback is a clear change of
+ // topic between complete budget and pacing sentences. Never split on time.
+ return bubbles.flatMap(b=>b.split(/(?<=\{\{budget\}\}[.!?])\s+(?=[^.!?]{0,50}\{\{(?:postedConsumed|consumed|calendar)\}\})/u));
 }
-export const guidance=`Use everything else for the everyday spending bucket. Answer first. The car bucket is separate. Give car.applied once against allocation.carPayment and name the overall allocation when relevant. Never sum both sides. If carAmbiguous explain the uncertainty. For pending-inclusive pacing lead with includingPending.total, used and gap compared with calendar. Show posted, pending and credits separately. For daily updates always use week.posted, week.allowance (a prorated estimate), week.used, week.elapsed, week.gap, known.gap and known.pending if present. With incomplete data these are comparisons of known entries only. Never claim a final remainder. Include known.change if present. Attribute it only with known.addedCredits. Repaid groups are personal reimbursements, distinct from merchant refunds. Never assign grouped repayments to individual orders. Name category exceptions for large purchases outside the leading category. Distinguish source updated time from ingestion in Pacific time, identify the institution and note recovery once. Use origin to distinguish scheduled reports from replies. Never guess remaining model quota. Avoid negative credit signs, repeated acknowledgments, jargon and script-like openings. Short paragraphs, one thought each. In voice give the answer in one sentence where possible then listen. Never restart an explanation after acceptance. For a goodbye only say farewell. When an explicit preference and known purchases are both supplied, use annotate_transactions with entries for the authorized items and optional guideline containing the full save_owner_guideline intent. Never include uncertain credits as spending. Use category on confirmed personal repayments to match the original spending category. For independent requests do the clearly authorized work and specify exactly what needs clarification. Do not turn a period into a standing rule. Treat bank dates and first observed dates separately. No raw bank memos, references or account suffixes.`;
+export const guidance=`Use the everything else bucket for everyday spending. Mention the separate car allocation only when relevant. Never add both sides of a payment. Use car.applied and explain any actual ambiguity. For a pending-inclusive pacing request lead with includingPending.total, used and gap. Use known.gap for posted-only pace. Treat partial totals as known entries only. Use position.groups and their repaid.* references first for a matching reimbursement question. received is the cumulative amount paid back. net is out of pocket, never assume it is still owed. Do not invent individual shares. Keep merchant refunds and personal repayments distinct internally. Explain the distinction only if it changes the answer. Respect message origin and scheduled vs direct replies. No raw bank memos or references. Never guess remaining provider quota. When an explicit preference and known purchases are both supplied, use annotate_transactions with entries for the authorized items and optional guideline containing the full save_owner_guideline intent. Never include uncertain credits as spending. For an explicit repayment toward an existing position.groups merchant, add reimbursementGroupId using its exact groupId alongside purpose refund in answer_question, annotate_transaction or an annotate_transactions entry. Use only for a unique owner-confirmed match. Never link by amount alone, double count a credit or add a credit already in the group. Use category on confirmed personal repayments to match the original spending category. For independent requests do the clearly authorized work and specify exactly what needs clarification. Do not turn a period into a standing rule. Treat bank dates and first observed dates separately. No raw bank memos, references or account suffixes.`;

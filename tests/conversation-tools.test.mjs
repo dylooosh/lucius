@@ -5,7 +5,7 @@ const response=value=>({output:[{content:[{type:'output_text',text:JSON.stringif
 const read={type:'analyze_transactions',left:{from:'2026-11-01',through:'2026-11-30',merchant:'Example Market',metric:'debits'},right:{from:'2026-11-01',through:'2026-11-30',counterparty:'Sample Person',descriptionAny:['Example Market'],metric:'credits'}};
 test('A direct update request enters the report pipeline before GPT and refreshes the bank version once',async()=>{
  const db=await fixture();try{const owner=(await db.query('SELECT * FROM owners')).rows[0];let calls=0,refreshes=0;
- const plan=await planReply({db,owner,message:'Give me my spending update for 2026-11-30',refreshForReport:async()=>{refreshes++;await db.query("UPDATE owners SET version=version+1 WHERE id='owner'");},infer:async()=>{calls++;return response({bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{postedConsumed}} used, with {{calendar}} elapsed.'],question_ids:[],intent_json:null});}});
+ const plan=await planReply({db,owner,message:'Give me my spending update for 2026-11-30',refreshForReport:async()=>{refreshes++;await db.query("UPDATE owners SET version=version+1 WHERE id='owner'");},infer:async()=>{calls++;return response({bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{month.used}} used, {{calendar}} elapsed, {{month.gap}}. Week {{week.posted}} of {{week.allowance}}, {{week.used}}, {{week.gap}}.'],question_ids:[],intent_json:null});}});
  assert.equal(calls,1);assert.equal(refreshes,1);assert.equal(plan.sourceVersion,1);assert.equal(plan.reportContext.ownerRequested,true);assert.equal(plan.reportContext.date,'2026-11-30');
  }finally{await db.close();}
 });
@@ -35,14 +35,14 @@ test('GPT can request a full-history calculation, receive exact facts and answer
 });
 test('On-demand updates use the daily fact contract and retain the saved regular-report cadence',async()=>{
  const db=await fixture();try{const owner=(await db.query('SELECT * FROM owners')).rows[0];let calls=0;
- const infer=async()=>response(++calls===1?{bubbles:[],question_ids:[],intent_json:JSON.stringify({type:'request_update',date:'2026-11-30'})}:{bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{postedConsumed}} used, with {{calendar}} elapsed.'],question_ids:[],intent_json:null});
+ const infer=async()=>response(++calls===1?{bubbles:[],question_ids:[],intent_json:JSON.stringify({type:'request_update',date:'2026-11-30'})}:{bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{month.used}} used, {{calendar}} elapsed, {{month.gap}}. Week {{week.posted}} of {{week.allowance}}, {{week.used}}, {{week.gap}}.'],question_ids:[],intent_json:null});
  const plan=await planReply({db,owner,message:'Review my position for the specified past reporting date',infer});assert.equal(calls,2);assert.equal(plan.reportContext.ownerRequested,true);assert.equal(plan.reportContext.phase,'daily');assert.equal(plan.reportContext.date,'2026-11-30');
  await commitReply({db,owner,messageId:null,key:'reply:requested-report',...plan});const payload=(await db.query('SELECT payload FROM outbox')).rows[0].payload;assert.equal(payload.ledgerVersion,0);assert.equal(payload.reportContext.ownerRequested,true);assert.equal((await db.query('SELECT settings FROM owners')).rows[0].settings.reportSchedule.everyDays,2);assert.equal((await db.query('SELECT count(*) FROM jobs')).rows[0].count,0);
  }finally{await db.close();}
 });
 test('An on-demand update refreshes bank data through its trusted host hook and returns the refreshed ledger version for delivery',async()=>{
  const db=await fixture();try{const owner=(await db.query('SELECT * FROM owners')).rows[0];let calls=0,refreshes=0;
- const plan=await planReply({db,owner,message:'Review my position for that earlier reporting date',refreshForReport:async()=>{refreshes++;await db.query("UPDATE owners SET version=version+1 WHERE id='owner'");},infer:async()=>response(++calls===1?{bubbles:[],question_ids:[],intent_json:JSON.stringify({type:'request_update',date:'2026-11-30'})}:{bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{postedConsumed}} used, with {{calendar}} elapsed.'],question_ids:[],intent_json:null})});
+ const plan=await planReply({db,owner,message:'Review my position for that earlier reporting date',refreshForReport:async()=>{refreshes++;await db.query("UPDATE owners SET version=version+1 WHERE id='owner'");},infer:async()=>response(++calls===1?{bubbles:[],question_ids:[],intent_json:JSON.stringify({type:'request_update',date:'2026-11-30'})}:{bubbles:['Evening. {{postedSubtotal}} of {{budget}}.','{{month.used}} used, {{calendar}} elapsed, {{month.gap}}. Week {{week.posted}} of {{week.allowance}}, {{week.used}}, {{week.gap}}.'],question_ids:[],intent_json:null})});
  assert.equal(refreshes,1);assert.equal(plan.sourceVersion,1);assert.equal(plan.reportContext.ownerRequested,true);
  await assert.rejects(commitReply({db,owner,messageId:null,key:'reply:old-owner',...plan}),/stale_version/);
  await commitReply({db,owner:(await db.query('SELECT * FROM owners')).rows[0],messageId:null,key:'reply:fresh-owner',...plan});assert.equal((await db.query('SELECT payload FROM outbox')).rows[0].payload.ledgerVersion,1);

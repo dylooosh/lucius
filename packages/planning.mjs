@@ -20,8 +20,8 @@ export function validateIntent(intent, context) {
   if (!intent || typeof intent !== 'object' || Array.isArray(intent)) throw new Error('invalid_intent');
   const allowed = {
     close_purpose_question: ['type','questionId'],
-    answer_question: ['type','questionId','answer','purpose','category','coverageComplete','refundPolicy'],
-    annotate_transaction: ['type','transactionId','purpose','category','note'],
+    answer_question: ['type','questionId','answer','purpose','reimbursementGroupId','category','coverageComplete','refundPolicy'],
+    annotate_transaction: ['type','transactionId','purpose','reimbursementGroupId','category','note'],
     annotate_transactions:['type','entries','guideline'],
     defer_questions: ['type','questionIds','until'],
     acknowledge_event: ['type','eventId'],
@@ -43,6 +43,7 @@ export function validateIntent(intent, context) {
   const keys=Object.hasOwn(allowed,intent.type)?allowed[intent.type]:null;
   if (!keys || Object.keys(intent).some(k=>!keys.includes(k))) throw new Error('unsupported_intent');
   if (context.version !== context.expectedVersion) throw new Error('stale_version');
+  if(intent.reimbursementGroupId!==undefined&&(intent.purpose!=='refund'||typeof intent.reimbursementGroupId!=='string'||!intent.reimbursementGroupId.trim()))throw Error('invalid_repayment_group');
   if(intent.type==='save_owner_guideline')validateOwnerGuideline(intent,context);
   if(intent.type==='save_reimbursement_rule'){
     validateReimbursementRule(intent);monthWindow(intent.effectiveDate);
@@ -55,7 +56,7 @@ export function validateIntent(intent, context) {
     }
     if(!Array.isArray(intent.entries)||!intent.entries.length||intent.entries.length>20||new Set(intent.entries.map(e=>e?.transactionId)).size!==intent.entries.length)throw Error('invalid_transactions');
     for(const entry of intent.entries){
-      if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['transactionId','purpose','category','note'].includes(k)))throw Error('invalid_transactions');
+      if(!entry||typeof entry!=='object'||Array.isArray(entry)||Object.keys(entry).some(k=>!['transactionId','purpose','reimbursementGroupId','category','note'].includes(k)))throw Error('invalid_transactions');
       validateIntent({type:'annotate_transaction',...entry},context);
     }
   }
