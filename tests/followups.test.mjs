@@ -140,3 +140,10 @@ test('a matched-size incoming credit can share one question with a payment while
   assert.equal((await db.query("SELECT * FROM questions WHERE state='open'")).rows.length,3);
  }finally{await db.close();}
 });
+test('a batch has one introduction and direct questions',async()=>{
+ const {phrase}=await import('../packages/followups.mjs');
+ const item={question_id:'alert:x',wording:'Was the $125 deposit expected?'};
+ const render=template=>phrase(item,0,{phrasing:[{index:0,template}]});
+ assert.equal(render('Coming back to the {{payment}}, did you expect it?'),item.wording);
+ assert.equal(render('Did you expect the {{payment}}?'),'Did you expect the $125 deposit?');
+});
