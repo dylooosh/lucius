@@ -127,3 +127,48 @@ test('Text can challenge a rationale conversationally while persisted question b
   await assert.rejects(planReply({...f,owner,message:'Challenge my reasoning',infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['A question?'],intent_json:null,question_ids:['unowned']})}]}]})}),/unknown_question_binding/);
  }finally{await f.db.close();}
 });
+test('late feed cannot suppress a fresh payment, larger call goes first and smaller waits for cooldown',async()=>{
+ const f=await fixture([]);
+ try{
+  const p={...policy,callCap:3};
+  const transactions=[{...payment('late'),paymentSourceFresh:false},{...payment('medium'),paymentSourceFresh:true},{...payment('large'),paymentSourceFresh:true,amountCents:60000}];
+  const queued=await queuePaymentAlerts({db:f.db,owner:'owner',transactions,policy:p,sourceFresh:false,now});
+  assert.equal(queued.jobs,4);
+  const owner=(await f.db.query('select * from owners')).rows[0],args={...f,transactions,owner,sourceFresh:false,policy:p};
+  const lease=at=>f.ledger.lease(at,'2026-11-20T22:00Z',{kinds:['event_call']});
+  const first=await lease(now);assert.equal(first.payload.transactionId,'large');
+  assert((await claimAlertCall(f.db,{...args,job:first})).allowed);
+  const second=await lease(now);assert.equal(second.payload.transactionId,'medium');
+  const hold=await claimAlertCall(f.db,{...args,job:second});assert.equal(hold.reason,'call_cooldown');
+  const {rescheduleAlert}=await import('../packages/alert-dispatch.mjs');
+  await rescheduleAlert(f.db,second,hold,now);
+  assert.equal(await lease('2026-11-20T20:59:59Z'),null);
+  const later=await lease('2026-11-20T21:00:00Z');assert.equal(later.id,second.id);
+  assert((await claimAlertCall(f.db,{...args,job:later,now:'2026-11-20T21:00:00Z'})).allowed);
+  assert.equal((await f.db.query("select count(*)::int n from audit_log where action='alert_call_reserved'")).rows[0].n,2);
+ }finally{await f.db.close();}
+});
+test('bounded wording repair uses only an owned current question and never hides stale state',async()=>{
+ const {repairAlert}=await import('../packages/alert-worker.mjs');
+ let n=0;const fail=async()=>{n++;throw Error('invalid_alert_question_binding')};
+ const check={allowed:true,currentTransaction:payment('test'),question:{id:'alert:test',state:'open',text:'Was the $300.00 Example on 2026-11-20 expected?'}};
+ const result=await repairAlert(fail,check);assert.equal(n,2);assert.match(result.bubbles[0],/\$300 Example on Nov 20/);
+ await assert.rejects(repairAlert(fail,{...check,allowed:false}),/invalid_alert/);
+ await assert.rejects(repairAlert(async()=>{throw Error('stale_version')},check),/stale_version/);
+});
+test('brief purchase consultation calculates exact room and does not duplicate pending spending',async()=>{
+ const {budgetScenario,counterpart}=await import('../packages/concise.mjs');
+ const refs={};budgetScenario('Is $125 ok?',{budgetApplicable:true,budgetCents:100000,spentCents:55000,pendingCents:5000},refs);
+ assert.equal(refs['scenario.after'],'$275.00');
+ const t=payment('a'),credit={...t,id:'b',amountCents:-30000,kind:'unclassified'};
+ assert.equal(counterpart(t,[t,credit]),credit);
+ assert(!counterpart(t,[t,credit,{...credit,id:'c'}]));
+});
+test('recent plans stay out of unrelated transfers and stale or unrelated discussions',async()=>{
+ const {relevantPlans}=await import('../packages/concise.mjs');
+ const history=['Could I afford a weekend away?','Would $330 work?'].map(content=>({direction:'inbound',created_at:now,content}));
+ assert.equal(relevantPlans(history,payment('trip'),now).length,2);
+ assert.deepEqual(relevantPlans(history,{...payment('wire'),merchant:'Bank transfer'},now),[]);
+ assert.deepEqual(relevantPlans(history,{...payment('other'),amountCents:80000},now),[]);
+ assert.deepEqual(relevantPlans(history,payment('old'),'2026-12-10T20:00Z'),[]);
+});

@@ -122,3 +122,21 @@ test('personal conversation is never a follow-up source',()=>{
  const items=[];applyReview(items,['voice','text'].map(channel=>({channel,direction:'outbound',content:'How are you?',created_at:now})),{updates:[],newQuestions:[0,1].map(message=>({message,quote:'How are you?'}))},now);
  assert.deepEqual(items,[]);
 });
+test('a matched-size incoming credit can share one question with a payment while both remain open',async()=>{
+ const db=new PGlite();
+ try{
+  for(const f of ['001_core','003_delivery_status','005_followups'])await db.exec(await readFile(new URL('../migrations/'+f+'.sql',import.meta.url),'utf8'));
+  await db.exec("INSERT INTO owners(id) VALUES('o'); INSERT INTO questions(owner_id,id,text,state) VALUES('o','alert:d','Was the $250 transfer on 2027-03-12 expected?','open'),('o','purpose:d','What was the $250 transfer on 2027-03-12 for?','open'),('o','purpose:c','What was the $250 credit from Example on 2027-03-11: income, a refund, or a transfer?','open')");
+  await db.exec("INSERT INTO plaid_items(owner_id,id) VALUES('o','item')");
+  for(const [id,amountCents] of [['d',25000],['c',-25000]])await db.query("INSERT INTO transactions(owner_id,item_id,id,data) VALUES('o','item',$1,$2)",[id,{id,amountCents,date:'2027-03-12',currency:'USD'}]);
+  const tick=()=>tickFollowups({db,owner:{id:'o'},config:{alertPolicy:policy,liveReplies:true,liveCalls:true},now,infer:async(_,req)=>{
+   const data=JSON.parse(req.input[1].content);
+   const index=data.items.findIndex(i=>i.possibleCredit);assert(index>=0);
+   return {output:[{content:[{type:'output_text',text:JSON.stringify({opening:'Afternoon.',updates:[],newQuestions:[],phrasing:[{index,template:'Did you make the {{payment}}, and was it related to the {{credit}}?'}]})}]}]};
+  }});
+  await tick();await db.exec("UPDATE followups SET stage='waiting',due_day='2027-03-14'");await tick();
+  const {payload}= (await db.query('select payload from outbox')).rows[0];
+  assert.equal(payload.follow.count,2);assert.match(payload.bubbles.join(' '),/related to the \$250 credit/);
+  assert.equal((await db.query("SELECT * FROM questions WHERE state='open'")).rows.length,3);
+ }finally{await db.close();}
+});

@@ -7,17 +7,19 @@ export const paymentRevision=tx=>createHash('sha256').update(JSON.stringify([tx.
 // Queueing is separate from delivery. Workers must recheck the current source,
 // question, policy, quiet hours and call reservations immediately before acting.
 export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFresh,now=new Date().toISOString()}){
- if(policy?.enabled!==true||!sourceFresh||!Number.isFinite(Date.parse(policy.activatedAt)))return {events:0,jobs:0};
+ if(policy?.enabled!==true||(!sourceFresh&&!transactions.some(t=>t.paymentSourceFresh))||!Number.isFinite(Date.parse(policy.activatedAt)))return {events:0,jobs:0};
  return db.transaction(async tx=>{
   await tx.query('SELECT id FROM owners WHERE id=$1 FOR UPDATE',[owner]);
   // A question-suppression rule is not approval of future large payments.
   const expectedIds=[];
-  const candidates=paymentAlertCandidates(transactions,policy,{sourceFresh,now,expectedIds});
+  const fresh=transactions.filter(t=>t.paymentSourceFresh??sourceFresh);
+  const candidates=paymentAlertCandidates(fresh,policy,{sourceFresh:true,now,expectedIds}).sort((a,b)=>b.amountCents-a.amountCents);
   let events=0,jobs=0,changed=false;
   const eligible=new Set(candidates.map(c=>c.transactionId));
   const existingEvents=(await tx.query("SELECT id,evidence FROM events WHERE owner_id=$1 AND status='open' AND evidence->>'kind'='payment_review'",[owner])).rows;
   for(const event of existingEvents){
    if(eligible.has(event.evidence.transactionId))continue;
+   if(!fresh.some(t=>t.id===event.evidence.transactionId)&&(!sourceFresh||transactions.some(t=>t.id===event.evidence.transactionId)))continue;
    const pair=transactions.find(t=>t.id===event.evidence.transactionId&&!t.removed&&!t.pending&&t.kind==='internal_transfer'&&t.classification?.source==='unique_owned_account_pair');
    if(pair){
     const text='Did you initiate the '+money(pair.amountCents)+' transfer between your accounts dated '+pair.date+'?';
@@ -59,7 +61,7 @@ export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFre
    const question=(await tx.query('SELECT state FROM questions WHERE owner_id=$1 AND id=$2',[owner,questionId])).rows[0];
    if(question?.state!=='open')continue;
    for(const kind of ['event_text',...(candidate.call?['event_call']:[])]){
-    const row=await tx.query('INSERT INTO jobs(owner_id,id,key,kind,payload,question_id,due_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id',[owner,randomUUID(),kind+':'+eventId,kind,{eventId,transactionId:candidate.transactionId},questionId,candidate.dueAt]);
+    const row=await tx.query('INSERT INTO jobs(owner_id,id,key,kind,payload,question_id,due_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id',[owner,randomUUID(),kind+':'+eventId,kind,{eventId,transactionId:candidate.transactionId,priorityCents:candidate.amountCents},questionId,candidate.dueAt]);
     jobs+=row.rows.length;
    }
   }

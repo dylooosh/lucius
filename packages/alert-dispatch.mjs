@@ -22,7 +22,11 @@ export async function checkAlert(db,{owner,job,policy,transactions,forecasts=[],
  const reservations=(await db.query("SELECT source_id,detail FROM audit_log WHERE owner_id=$1 AND action='alert_call_reserved' AND source_id<>$2",[owner.id,excludeReservation||''])).rows;
  const callsToday=reservations.filter(r=>r.detail.localDate===localDate(now)).length;
  const lastCallAt=reservations.map(r=>r.detail.reservedAt).filter(t=>Number.isFinite(Date.parse(t))).sort().at(-1)||null;
- const result=(cashFlow?recheckCashFlowAction:recheckAlertAction)({forecast:currentForecast,event,question,policy,currentTransaction,sourceFresh,expected,now,callsOptOut:!liveCalls||(owner.settings.callsOptOut===true||owner.settings.callsPausedDate===localDate(now)),callsToday,callCap:policy?.callCap,lastCallAt,callCooldownMs:policy?.callCooldownMs});
+ const result=(cashFlow?recheckCashFlowAction:recheckAlertAction)({forecast:currentForecast,event,question,policy,currentTransaction,sourceFresh:cashFlow?sourceFresh:(currentTransaction?.paymentSourceFresh??sourceFresh),expected,now,callsOptOut:!liveCalls||(owner.settings.callsOptOut===true||owner.settings.callsPausedDate===localDate(now)),callsToday,callCap:policy?.callCap,lastCallAt,callCooldownMs:policy?.callCooldownMs});
+ if(job.kind==='event_call'&&result.allowed&&!result.call&&liveCalls&&!owner.settings.callsOptOut&&owner.settings.callsPausedDate!==localDate(now)&&callsToday<policy.callCap&&lastCallAt&&(cashFlow||currentTransaction.amountCents>policy.callThresholdCents)){
+  const next=Date.parse(lastCallAt)+Math.max(3600000,policy.callCooldownMs);
+  if(next>Date.parse(now))return {allowed:false,reason:'call_cooldown',retryAt:new Date(next).toISOString()};
+ }
  return {...result,event,question,currentTransaction,currentForecast};
 }
 
@@ -31,7 +35,7 @@ export async function rescheduleAlert(db,job,{reason,retryAt},now=new Date().toI
  const retry=retryAt||new Date(Date.parse(now)+15*60000).toISOString();
  if(job.kind==='event_call'&&reason!=='quiet_hours'){
   const first=job.payload?.originalCallDue||job.due_at;
-  if(Date.parse(retry)-new Date(first).getTime()>3600000)return db.query("UPDATE jobs SET state='held',lease_until=NULL,lease_token=NULL,payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running' AND payload->>'dispatchStartedAt' IS NULL",[job.owner_id,job.id,job.lease_token,{heldReason:'expired_call_window',lastBlock:reason}]);
+  if(Date.parse(retry)-new Date(first).getTime()>(reason==='call_cooldown'?3660000:3600000))return db.query("UPDATE jobs SET state='held',lease_until=NULL,lease_token=NULL,payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running' AND payload->>'dispatchStartedAt' IS NULL",[job.owner_id,job.id,job.lease_token,{heldReason:'expired_call_window',lastBlock:reason}]);
   await db.query("UPDATE jobs SET payload=payload||$4::jsonb WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[job.owner_id,job.id,job.lease_token,{originalCallDue:first,lastBlock:reason}]);
  }
  return db.query("UPDATE jobs SET state='queued',due_at=$4,lease_token=NULL,lease_until=NULL,attempts=GREATEST(0,attempts-1) WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running' AND payload->>'dispatchStartedAt' IS NULL",[job.owner_id,job.id,job.lease_token,retry]);

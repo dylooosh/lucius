@@ -27,6 +27,8 @@ export function matchOwnedTransfers(transactions,accounts,{excludedIds=[]}={}){
 }
 export function cleanLabel(a){return String(a?.label||'').replace(/[.\s*…-]*\d{3,}\s*$/,'').trim();}
 export function paymentName(name){
+ if(/\bAPPLE CASH SENT\b/i.test(name))return 'Apple Cash payment';
+ if(/^ZELLE FROM /i.test(name))return 'Zelle from '+String(name).slice('ZELLE FROM '.length).split(/\s+(?:ON |REF|#)/i)[0].replace(/\b[A-Z]+/g,s=>s[0]+s.slice(1).toLowerCase()).replace(/\w*\d\w*/g,'').trim();
  if(/^apple cash bank xfer/i.test(name))return 'Apple Cash transfer';
  if(/^online transfer (to|from)\b/i.test(name))return 'bank transfer';
  return String(name||'').replace(/(?:\s+ON\s+\d+\/\d+)?\s+REF\s*#.*$/i,'').replace(/\b\w*\d{5,}\w*\b/g,'').trim();

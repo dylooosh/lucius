@@ -148,7 +148,10 @@ try{
     break;
    }
    const outKey='voice:'+sessionId+':opening';await commitReply({db,ledger,owner,key:outKey,reply:opening.reply,intent:null,channel:'voice'});
-   if((await deliver(outKey,true)).uncertain)break;
+   const delivered=await deliver(outKey,true);
+   outcome.openingPlayed=!!delivered.sent&&!mediaDiagnostics.at(-1)?.interrupted;
+   console.log(JSON.stringify({openingPlayed:outcome.openingPlayed}));
+   if(!delivered.sent)break;
   }
   if(event.event!=='heard')continue;
   const inputAction=monitor(event);
@@ -204,6 +207,7 @@ finally{
  if(sessionId)await db.query("UPDATE call_sessions SET state='ended' WHERE owner_id=$1 AND id=$2",[owner.id,sessionId]);
  if(sessionId&&mediaDiagnostics.length)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_media_diagnostics',$3,$4)",[randomUUID(),owner.id,sessionId,{turns:mediaDiagnostics,modelTimings}]);
  if(sessionId&&speechTraceDirectory)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_assistant_trace',$3,$4)",[randomUUID(),owner.id,sessionId,{directory:speechTraceDirectory,ownerAudioRetained:false}]);
+ outcome.receivedTurns=turn;
  if(sessionId)await db.query("INSERT INTO audit_log(id,owner_id,action,source_id,detail) VALUES($1,$2,'voice_call_outcome',$3,$4)",[randomUUID(),owner.id,sessionId,outcome]);
  await lock.query('SELECT pg_advisory_unlock(719343)');lock.release();await pool.end();
  console.log(JSON.stringify({voiceSessionEnded:true,receivedTurns:turn}));

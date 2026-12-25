@@ -37,9 +37,15 @@ class CallSession:
     disconnected=False
     def start_lib(self): pass
     def place_call(self,answer_timeout): return True
-    def speak_interruptible(self,text,max_wait): return {'user':'Synthetic answer','ended':False}
+    half_duplex=False
+    listens=0
+    def speak_interruptible(self,text,listen_after,max_wait):
+        assert not listen_after
+        return {'spoken':text,'ended':False}
     def speak(self,text): pass
-    def listen(self,max_sec): return 'Synthetic continuation'
+    def listen(self,max_sec):
+        self.listens+=1
+        return 'Synthetic answer' if self.listens==1 else 'Synthetic continuation'
     def shutdown(self): pass
 ''')
             commands = '\n'.join(json.dumps(x) for x in [

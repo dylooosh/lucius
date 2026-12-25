@@ -223,7 +223,7 @@ export class Ledger {
   }
   async lease(now, leaseUntil, {kinds=null}={}) {
     return this.db.transaction(async tx=>{
-      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 AND ($2::text[] IS NULL OR kind=ANY($2::text[])) ORDER BY CASE WHEN kind IN ('inbound_text','requested_call') THEN 0 WHEN kind IN ('reminder','event_text') THEN 1 ELSE 2 END,due_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[now,kinds]);
+      const result = await tx.query(`SELECT * FROM jobs WHERE (state='queued' OR (state='running' AND lease_until<$1)) AND due_at<=$1 AND attempts<5 AND ($2::text[] IS NULL OR kind=ANY($2::text[])) ORDER BY CASE WHEN kind IN ('inbound_text','requested_call') THEN 0 WHEN kind IN ('reminder','event_text') THEN 1 ELSE 2 END,CASE WHEN kind IN ('event_call','event_text') THEN COALESCE((payload->>'priorityCents')::bigint,0) ELSE 0 END DESC,due_at,id FOR UPDATE SKIP LOCKED LIMIT 1`,[now,kinds]);
       const job = result.rows[0];
       if (!job) return null;
       const token = id();

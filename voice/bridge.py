@@ -38,6 +38,7 @@ if not os.environ.get('LUCIUS_VOICE_BOOTSTRAPPED'):
     })
     os.execve(sys.executable, [sys.executable, __file__], env)
 
+import time
 import voice_agent
 from lucius_diagnostics import call_metrics
 
@@ -103,8 +104,15 @@ try:
                 raise ValueError('invalid_command')
             if command.get('listen',False):
                 reset_recognition_metrics()
-                turn = session.speak_interruptible(command['text'],max_wait=15)
+                turn = session.speak_interruptible(command['text'],listen_after=False,max_wait=15)
+                if not turn.get('ok',True) or not (turn.get('spoken') or turn.get('interrupted')):
+                    turn['ended']=True
                 emit({'event':'spoke','id':command['id'],'ended':bool(turn.get('ended')),'interrupted':bool(turn.get('interrupted')),'media':call_metrics(getattr(session,'call',None)),'timing':{**synthesis_metrics(),**capture_metrics(),**recognition_metrics(),'sttSeconds':_stt_seconds}})
+                if not turn.get('ended'):
+                    if session.half_duplex and not turn.get('interrupted'):
+                        time.sleep(voice_agent.POST_SPEAK_DRAIN)
+                    turn['user']=session.listen(max_sec=15)
+                    turn['ended']=session.disconnected
                 emit({**peer_status(session),'event':'heard','text':turn.get('user',''),'ended':bool(turn.get('ended')),'recognitionStatus':recognition_metrics().get('status','silence')})
             else:
                 session.speak(command['text'])
