@@ -49,6 +49,10 @@ export function concise({context:c,refs,message,channel,phase,voiceSession,alert
   const fields=pick(/^alert\./);
   const required=forecast?['alert.account','alert.shortfall','alert.date']:a?['alert.amount','alert.merchant','alert.date',...(a.delayedPostingObservation?['alert.seenPosted']:[])]:[];
   for(const k of ['alert.date','alert.seenPosted'])if(/^\d{4}-\d\d-\d\d$/.test(fields[k]))fields[k]=shortDate(fields[k],c.now.slice(0,4));
+  if(voice&&a&&!forecast){
+   const payment={'alert.amount':fields['alert.amount'],'alert.merchant':fields['alert.merchant']};
+   return result({voiceSession,activeAlert:{kind:'payment',required:Object.keys(payment)}},payment,'Open in first person as Lucius. Ask only whether they made the payment. Use {{alert.amount}} and {{alert.merchant}} exactly once. One greeting and one short question, about fifteen words total. No dates, second question, suspected connection, explanation, or request to classify. Use natural articles and avoid repeating payment or transfer. Never assume they recognize it.');
+  }
   const related=counterpart(transactions.find(t=>t.id===a?.transactionId),transactions);
   if(related)fields['alert.possibleCredit']=money(-related.amountCents)+' '+paymentName(related.merchant)+' on '+shortDate(related.date,c.now.slice(0,4));
   const prior=relevantPlans(c.history,a,c.now);

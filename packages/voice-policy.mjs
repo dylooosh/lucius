@@ -14,8 +14,9 @@ export function ownerRequestedHangup(text){
 
 export function voiceInputAction(event){
  if(event.ended)return 'ended';
+ if(['uncertain','unavailable'].includes(event.recognitionStatus))return 'clarify';
  if(event.text?.trim())return 'message';
- return ['uncertain','unavailable'].includes(event.recognitionStatus)?'clarify':'listen';
+ return 'listen';
 }
 
 export function peerMonitor(){

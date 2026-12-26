@@ -6,7 +6,7 @@ import{snapshot,localDate}from'./finance.mjs';
 import{budgetForDate}from'./budgets.mjs';
 import{cardSafeText}from'./card-privacy.mjs';
 
-export const purposeNames={spending:'Everyday spending',refund:'Refund',rent:'Rent',car_payment:'Car payment',credit_card_payment:'Card payment',internal_transfer:'Transfer',savings_transfer:'Savings transfer',income:'Income'};
+export const purposeNames={spending:'Everyday spending',refund:'Refund',rent:'Rent',car_payment:'Car payment',credit_card_payment:'Card payment',pass_through:'Pass-through money',internal_transfer:'Transfer',savings_transfer:'Savings transfer',income:'Income'};
 export const sheetChoices=['Keep current',...Object.values(purposeNames)];
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const sheetRevision=t=>digest([t.id,t.bankRevision,t.annotationVersion,t.purpose,t.category,t.note]);

@@ -22,7 +22,7 @@ export function inferRecurringFlows({transactions,accounts,now=new Date().toISOS
   const detail=tx.raw?.personal_finance_category?.detailed||'';
   // Never promote an incoming transfer, refund or card payoff into salary.
   const payrollMemo=/\b(?:PAYROLL|PAYCHEX|PAYCOR|SALARY)\b/i.test((tx.merchant||'')+' '+(tx.raw?.name||''))&&!/ZELLE|VENMO|CASH.?APP|PAYPAL|APPLE.?CASH/i.test((tx.merchant||'')+' '+(tx.raw?.name||''));
-  const income=tx.amountCents<0&&(tx.kind==='income'||(detail==='INCOME_SALARY'||payrollMemo)&&!['internal_transfer','credit_card_payment','refund'].includes(tx.kind));
+  const income=tx.amountCents<0&&(tx.kind==='income'||(detail==='INCOME_SALARY'||payrollMemo)&&!['pass_through','internal_transfer','credit_card_payment','refund'].includes(tx.kind));
   if(tx.amountCents<0&&!income)continue;
   const merchant=normalized(tx.merchant);if(!merchant)continue;
   const key=tx.accountId+'|'+(income?'income':'obligation')+'|'+merchant;

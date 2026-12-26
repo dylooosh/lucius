@@ -34,7 +34,7 @@ export async function queuePaymentAlerts({db,owner,transactions,policy,sourceFre
    // Missing source coverage must never look like an answered question.
    await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2",[owner,event.id]);
    await tx.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND event_id=$2 AND state IN ('open','deferred')",[owner,event.id]);
-   await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state IN ('queued','running')",[owner,event.id]);
+   await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,event.id]);
    await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->'alert'->>'eventId'=$2 AND state='queued'",[owner,event.id]);
    changed=true;
   }

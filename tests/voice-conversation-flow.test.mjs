@@ -42,3 +42,34 @@ test('A GPT acknowledgement reads the committed version and cannot execute a sec
  await assert.rejects(refreshCommittedVoiceReply({db,ownerId:'owner',key:'ack:answer',message:'All connected',intent,voiceSession:{},planner:async()=>({reply:'No',intent:{type:'stop_calls'}})}),/unexpected_voice_mutation/);
  }finally{await db.close();}
 });
+
+test('uncertain speech and interrupted or stale confirmations cannot classify a pair',async()=>{
+ const {reviewSpeech}=await import('../packages/voice-turn.mjs');
+ const {formatSpeechText}=await import('../packages/voice-speech.mjs');
+ const pair=[{id:'out',amountCents:24000,merchant:'Apple Cash payment'},{id:'in',amountCents:-24000,merchant:'Zelle from Example'}];
+ const pendingPair={ids:['out','in'],version:5};
+ for(const session of [{pendingPair,interrupted:true},{pendingPair,recognitionStatus:'uncertain'},{pendingPair:{...pendingPair,version:4}}]){
+  assert(!reviewSpeech({small:{pair},message:'Yes.',intent:{type:'record_pass_through'},session,version:5}).intent);
+ }
+ assert.equal(voiceInputAction({text:'yes',recognitionStatus:'uncertain'}),'clarify');
+ assert.equal(formatSpeechText('Was that a Apple Cash payment?'),'Was that an Apple Cash payment?');
+ assert.equal(reviewSpeech({small:{pair},message:'I just passed it along.',intent:null,session:{},version:5}).intent,null);
+});
+
+test('simple receipt skips a second inference and only interrupted playback needs text recovery',async()=>{
+ const db=await fixture();try{
+  const {simpleReceipt,recoverVoiceReceipts,voiceReceipt}=await import('../packages/voice-receipts.mjs');
+  const {deliverOne}=await import('../packages/delivery.mjs');
+  const intent={type:'annotate_transaction',purpose:'spending'};
+  assert(simpleReceipt(intent));assert(!simpleReceipt({type:'save_owner_guideline'}));
+  await db.exec("INSERT INTO call_sessions VALUES('owner','abc','connected','[]')");
+  for(const n of [1,2]){
+   const key='ack:voice:abc:'+n;
+   await db.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES('owner',$1,$2,'voice',$3)",['receipt'+n,key,voiceReceipt(intent,'reply:voice:abc:'+n,n)]);
+   await deliverOne(db,{send:async()=>({id:'audio'+n,interrupted:n===2})},{enabled:true,channels:['voice'],key});
+  }
+  await db.exec("UPDATE call_sessions SET state='ended'");
+  assert.equal(await recoverVoiceReceipts(db,'owner'),1);assert.equal(await recoverVoiceReceipts(db,'owner'),0);
+  assert.deepEqual((await db.query("select key from outbox where channel='text'")).rows,[{key:'operational:voice-receipt:receipt2'}]);
+ }finally{await db.close();}
+});

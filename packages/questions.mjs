@@ -18,7 +18,7 @@ export async function ensureQuestions(db,owner,transactions,{now=new Date(),rule
   const ids=settled.map(x=>'purpose:'+x.id);
   await t.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND id=ANY($2::text[]) AND state IN ('open','deferred')",[owner,ids]);
   await t.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=ANY($2::text[]) AND status='open'",[owner,settled.map(x=>'classification:'+x.id)]);
-  await t.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=ANY($2::text[]) AND state IN ('queued','running')",[owner,ids]);
+  await t.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=ANY($2::text[]) AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,ids]);
  });
  for(const tx of transactions){
   if(tx.removed||tx.pending||!tx.classification?.needsReview||tx.amountCents===0||!tx.date.startsWith(date.slice(0,7)))continue;

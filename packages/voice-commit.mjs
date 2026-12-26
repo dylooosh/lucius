@@ -11,7 +11,7 @@ export async function refreshCommittedVoiceReply({db,auth,ownerId,key,message,in
  await db.transaction(async tx=>{
   const current=(await tx.query('SELECT version FROM owners WHERE id=$1 FOR UPDATE',[ownerId])).rows[0];
   if(Number(current?.version)!==Number(owner.version))throw Error('stale_version');
-  const updated=await tx.query("UPDATE outbox SET payload=$3 WHERE owner_id=$1 AND key=$2 AND channel='voice' AND state='queued' RETURNING id",[ownerId,key,{bubbles:[plan.reply]}]);
+  const updated=await tx.query("UPDATE outbox SET payload=$3 WHERE owner_id=$1 AND key=$2 AND channel='voice' AND state='queued' RETURNING id",[ownerId,key,{...row.payload,bubbles:[plan.reply]}]);
   if(!updated.rows.length)throw Error('voice_acknowledgement_not_queued');
  });
  return plan;

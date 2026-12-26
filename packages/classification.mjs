@@ -5,7 +5,7 @@ export function classifyTransaction(tx,{confirmedPurposes={},matchedPurposes={},
  if(tx.amountCents===0)return {...tx,kind:'zero_amount',classification:{source:'zero_amount',confirmed:false,needsReview:false}};
  const purpose=Object.hasOwn(confirmedPurposes,tx.id)?confirmedPurposes[tx.id]:null;
  if(purpose){
-  if(!['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(purpose))throw Error('invalid_confirmed_purpose');
+  if(!['spending','refund','rent','car_payment','savings_transfer','pass_through','internal_transfer','credit_card_payment','income'].includes(purpose))throw Error('invalid_confirmed_purpose');
   return {...tx,kind:purpose,classification:{source:'owner',confirmed:true,needsReview:false}};
  }
  const matched=Object.hasOwn(matchedPurposes,tx.id)?matchedPurposes[tx.id]:null;

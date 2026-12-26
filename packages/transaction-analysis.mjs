@@ -12,7 +12,7 @@ export function validateAnalysisSelector(s,accounts){
  for(const key of ['merchant','counterparty','category'])if(s[key]!==undefined&&!text(s[key]))throw Error('invalid_analysis_filter');
  if(s.descriptionAny!==undefined&&(!Array.isArray(s.descriptionAny)||!s.descriptionAny.length||s.descriptionAny.length>20||s.descriptionAny.some(v=>!text(v))))throw Error('invalid_analysis_filter');
  if(s.accountId!==undefined&&!accounts.some(a=>a.id===s.accountId))throw Error('unowned_analysis_account');
- if(s.purposes!==undefined&&(!Array.isArray(s.purposes)||!s.purposes.length||s.purposes.some(p=>!['spending','refund','rent','car_payment','credit_card_payment','internal_transfer','savings_transfer','income','unclassified'].includes(p))))throw Error('invalid_analysis_purpose');
+ if(s.purposes!==undefined&&(!Array.isArray(s.purposes)||!s.purposes.length||s.purposes.some(p=>!['spending','refund','rent','car_payment','credit_card_payment','pass_through','internal_transfer','savings_transfer','income','unclassified'].includes(p))))throw Error('invalid_analysis_purpose');
  if(s.status!==undefined&&!['posted','pending','all'].includes(s.status)||s.direction!==undefined&&!['debit','credit','all'].includes(s.direction)||s.metric!==undefined&&!['net','debits','credits'].includes(s.metric))throw Error('invalid_analysis_metric');
 }
 export function analyzeTransactions({transactions,accounts,intent}){

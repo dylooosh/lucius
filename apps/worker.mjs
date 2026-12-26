@@ -1,3 +1,4 @@
+import {recoverVoiceReceipts} from '../packages/voice-receipts.mjs';
 import {checkDeliveryHealth} from '../packages/alert-health.mjs';
 import {combineBacklog,guardBackground,observe} from '../packages/operations.mjs';
 import {exclusions,muted,evening} from '../packages/contact-policy.mjs';
@@ -52,6 +53,7 @@ try{
  try{await cleanVoiceTemps('/var/lib/lucius/voice-diagnostics',{olderThanMs:48*3600000});}catch{cleanupStatus='error';}
  await db.query("INSERT INTO provider_health(owner_id,provider,status,checked_at) VALUES($1,'voice_scratch_cleanup',$2,now()) ON CONFLICT(owner_id,provider) DO UPDATE SET status=excluded.status,checked_at=now()",[owner.id,cleanupStatus]);
  await recoverInterruptedSends(db);
+ if(config.liveReplies)await recoverVoiceReceipts(db,owner.id);
  await checkDeliveryHealth(db,owner.id).catch(()=>console.warn(JSON.stringify({deliveryHealth:'unavailable'})));
  const blocked=await exclusions(db,owner.id);
  await scheduleReports(ledger,owner.id,new Date().toISOString(),{blocked,enabled:config.scheduledReports,regularSchedule:owner.settings.reportSchedule||{}});

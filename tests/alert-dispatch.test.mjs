@@ -172,3 +172,51 @@ test('recent plans stay out of unrelated transfers and stale or unrelated discus
  assert.deepEqual(relevantPlans(history,{...payment('other'),amountCents:80000},now),[]);
  assert.deepEqual(relevantPlans(history,payment('old'),'2026-12-10T20:00Z'),[]);
 });
+
+test('connected payment call survives the answer, disambiguates money forwarded, then recovers only a missed receipt',async()=>{
+ const f=await fixture();
+ try{
+  const {db,ledger,owner}=f;
+  const {connectVoice,reviewSpeech}=await import('../packages/voice-turn.mjs');
+  const {recoverVoiceReceipts,simpleReceipt}=await import('../packages/voice-receipts.mjs');
+  const {commitReply}=await import('../packages/conversation.mjs');
+  const credit={...payment('credit'),amountCents:-30000,merchant:'Incoming transfer',kind:'unclassified',raw:{}};
+  await db.query("INSERT INTO transactions(owner_id,item_id,id,data) VALUES('owner','item','credit',$1)",[credit]);
+  const job=await ledger.lease(now,'2099-11-20T21:00Z',{kinds:['event_call']});
+  assert((await claimAlertCall(db,{...f,job})).allowed);
+  await db.exec("INSERT INTO call_sessions VALUES('owner','s','preparing','[]');UPDATE jobs SET payload=payload||'{\"callSessionId\":\"s\"}'::jsonb WHERE kind='event_call'");
+  const args={owner:'owner',jobId:job.id,sessionId:'s',leaseToken:job.lease_token};
+  await assert.rejects(connectVoice(db,{...args,leaseToken:'invalid'}),/inactive_alert_call/);
+  await connectVoice(db,args);
+  const session={phase:'conversation',id:'s',transactionId:'payment',questionIds:['alert:payment']};
+  const pair=[payment('payment'),credit],version=Number(owner.version);
+  const heard='I was passing the parcel along.';
+  const infer=async(_,req)=>{
+   assert(JSON.stringify(req.input).length<12000);
+   assert.equal(JSON.parse(req.input[1].content).data.activeEntries.length,2);
+   return {output:[{content:[{type:'output_text',text:JSON.stringify({reply:'',intent_json:JSON.stringify({type:'record_pass_through'})})}]}]};
+  };
+  const review=await planReply({db,owner,channel:'voice',voiceSession:session,message:heard,infer});
+  assert.equal(review.intent,null);assert.match(review.reply,/Did you pass/);
+  assert(review.pendingPair);
+  const pending={...session,pendingPair:review.pendingPair};
+  for(const patch of [{interrupted:true},{pendingPair:{...review.pendingPair,version:version-1}}]){
+   assert(!reviewSpeech({small:{pair},message:'Yes.',intent:null,session:{...pending,...patch},version}).intent);
+  }
+  const plan=await planReply({db,owner,channel:'voice',voiceSession:pending,message:'Yes.',infer});
+  assert(simpleReceipt(plan.intent));assert.equal(plan.intent.entries.length,2);
+  await db.exec("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES('owner','m','voice:s:2','voice','inbound','Yes.')");
+  await commitReply({db,ledger,owner,messageId:'m',key:'reply:voice:s:2',channel:'voice',...plan});
+  assert.equal((await db.query("SELECT * FROM transaction_annotations WHERE purpose='pass_through'")).rows.length,2);
+  assert.equal((await db.query("SELECT state FROM jobs WHERE kind='event_call'")).rows[0].state,'running');
+  assert.equal((await db.query("SELECT state FROM jobs WHERE kind='event_text'")).rows[0].state,'cancelled');
+  assert.equal(await recoverVoiceReceipts(db,'owner'),0);
+  const result=await deliverOne(db,{send:async()=>{throw Error('peer_left')}},{enabled:true,channels:['voice'],key:'ack:voice:s:2'});
+  assert(result.uncertain);
+  await db.exec("UPDATE call_sessions SET state='ended'");
+  assert.equal(await recoverVoiceReceipts(db,'owner'),1);assert.equal(await recoverVoiceReceipts(db,'owner'),0);
+  assert.equal((await db.query("SELECT * FROM outbox WHERE key LIKE 'operational:voice-receipt:%'")).rows.length,1);
+  await ledger.finish(job);
+  assert.equal((await db.query("SELECT state FROM jobs WHERE kind='event_call'")).rows[0].state,'done');
+ }finally{await f.db.close();}
+});

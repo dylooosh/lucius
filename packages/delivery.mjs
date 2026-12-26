@@ -30,6 +30,7 @@ export async function deliverOne(db, transport, { enabled = false, channels=['te
     if (!result?.id) throw new Error('missing_delivery_identity');
     await db.transaction(async tx=>{
       await tx.query("UPDATE outbox SET state='sent',provider_id=$3 WHERE owner_id=$1 AND id=$2",[row.owner_id,row.id,result.id]);
+      if(row.channel==='voice'&&result.interrupted&&row.payload.voiceReceipt)await tx.query("UPDATE outbox SET payload=payload||$3::jsonb WHERE owner_id=$1 AND id=$2",[row.owner_id,row.id,{interrupted:true}]);
       const content=row.channel==='voice'&&typeof result.deliveredContent==='string'?result.deliveredContent:Array.isArray(row.payload.bubbles)?row.payload.bubbles.join('\n\n'):JSON.stringify(row.payload);
       await tx.query("INSERT INTO messages(owner_id,id,provider_key,channel,direction,content) VALUES($1,$2,$3,$4,'outbound',$5) ON CONFLICT(owner_id,provider_key) DO NOTHING",[row.owner_id,randomUUID(),`outbound:${row.key}`,row.channel,content]);
     });

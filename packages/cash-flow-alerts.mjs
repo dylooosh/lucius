@@ -34,7 +34,7 @@ export async function queueCashFlowAlerts({db,owner,forecasts,policy,sourceFresh
    if(event.evidence.lowestDate>=today&&(!usableCashFlow(forecast)||(cashFlowRiskEligible(forecast,policy,now)&&cashFlowRiskDate(forecast)===event.evidence.lowestDate)))continue;
    await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2",[owner.id,event.id]);
    await tx.query("UPDATE questions SET state='suppressed' WHERE owner_id=$1 AND event_id=$2 AND state IN ('open','deferred')",[owner.id,event.id]);
-   await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state IN ('queued','running')",[owner.id,event.id]);
+   await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND payload->>'eventId'=$2 AND kind IN ('event_text','event_call') AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner.id,event.id]);
    await tx.query("UPDATE outbox SET state='cancelled' WHERE owner_id=$1 AND payload->'alert'->>'eventId'=$2 AND state='queued'",[owner.id,event.id]);changed=true;
   }
   for(const forecast of forecasts.filter(f=>cashFlowRiskEligible(f,policy,now))){

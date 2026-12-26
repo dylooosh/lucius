@@ -12,7 +12,7 @@ const ordinals=['','first','second','third','fourth','fifth','sixth','seventh','
 const ordinal=day=>day<=20?ordinals[day]:day===30?'thirtieth':(day<30?'twenty':'thirty')+'-'+ordinals[day%10];
 const months=['January','February','March','April','May','June','July','August','September','October','November','December'];
 export function formatSpeechText(text,{currentYear=Number(localDate(new Date()).slice(0,4))}={}){
- text=cardSafeText(text);
+ text=cardSafeText(text).replace(/\b([Aa]) (Apple Cash|ACH|ATM|online|incoming|outgoing)\b/g,'$1n $2').replace(/\bthe (Apple Cash|Zelle) (?:payment|transfer) payment\b/gi,'the $1 payment');
  let result=text.replace(/(-?)\$\s*(-?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{2}))?(?!\d|[,.]\d)/g,(_,a,b,dollars,fraction)=>{
   const whole=BigInt(dollars.replaceAll(',','')),cents=Number(fraction||0);
   const sign=a||b?'minus ':'';

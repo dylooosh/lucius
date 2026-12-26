@@ -64,7 +64,7 @@ export function validateIntent(intent, context) {
   if (intent.type === 'answer_question' && (!context.questionIds.includes(intent.questionId) || typeof intent.answer !== 'string' || !intent.answer.trim() || intent.answer.length>2000)) throw new Error('invalid_question');
   if(intent.category!==undefined){validateCategory(intent.category);if(!intent.purpose)throw Error('category_requires_transaction_purpose');}
   if(intent.note!==undefined&&(!['annotate_transaction'].includes(intent.type)||typeof intent.note!=='string'||intent.note.length>1500||/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(intent.note)))throw Error('invalid_transaction_note');
-  if (intent.purpose!==undefined && !['spending','refund','rent','car_payment','savings_transfer','internal_transfer','credit_card_payment','income'].includes(intent.purpose)) throw new Error('invalid_purpose');
+  if (intent.purpose!==undefined && !['spending','refund','rent','car_payment','savings_transfer','pass_through','internal_transfer','credit_card_payment','income'].includes(intent.purpose)) throw new Error('invalid_purpose');
   if(intent.type==='answer_question'&&intent.questionId?.startsWith('purpose:')&&intent.purpose===undefined)throw Error('missing_classification_purpose');
   if(intent.refundPolicy!==undefined&&(intent.questionId!=='onboarding:refund-policy'||!['posting_month','original_month'].includes(intent.refundPolicy)))throw Error('invalid_refund_policy');
   if(intent.type==='answer_question'&&intent.questionId==='onboarding:refund-policy'&&intent.refundPolicy===undefined)throw Error('missing_refund_policy');

@@ -131,7 +131,7 @@ export class Ledger {
           RETURNING q.event_id`,[owner,intent.questionId,'Owner finished answering. Purpose unconfirmed. '+content.slice(0,1800)]);
         if(result.rows.length!==1)throw Error('invalid_question');
         await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=$2",[owner,result.rows[0].event_id]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,intent.questionId]);
       }else if (intent.type === 'answer_question') {
         if(intent.refundPolicy)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{refundPolicy}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.refundPolicy)]);
         if(intent.coverageComplete!==undefined)await tx.query("UPDATE owners SET settings=jsonb_set(settings,'{accountCoverageConfirmed}',$2::jsonb) WHERE id=$1",[owner,JSON.stringify(intent.coverageComplete)]);
@@ -147,11 +147,11 @@ export class Ledger {
         }
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,intent.questionId,intent.answer]);
         await tx.query("UPDATE events SET status='acknowledged' WHERE owner_id=$1 AND id=(SELECT event_id FROM questions WHERE owner_id=$1 AND id=$2) AND status='open'",[owner,intent.questionId]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,intent.questionId]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,intent.questionId]);
       } else if (intent.type === 'defer_questions') {
         for (const q of intent.questionIds) {
           await tx.query("UPDATE questions SET state='deferred',due_at=$3 WHERE owner_id=$1 AND id=$2",[owner,q,intent.until]);
-          await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q]);
+          await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,q]);
         }
       } else if (['annotate_transaction','annotate_transactions'].includes(intent.type)) {
        for(const entry of intent.type==='annotate_transactions'?intent.entries:[intent]){
@@ -165,7 +165,7 @@ export class Ledger {
         recordCredit(annotation.reimbursementGroupId,annotation.transactionId);
         await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND id=$2",[owner,'purpose:'+annotation.transactionId,content]);
         await tx.query("UPDATE events SET status='resolved' WHERE owner_id=$1 AND id=$2 AND status='open'",[owner,'classification:'+annotation.transactionId]);
-        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,'purpose:'+annotation.transactionId]);
+        await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,'purpose:'+annotation.transactionId]);
         if(intent.type==='annotate_transactions')await saveTransactionCategory(tx,{owner,intent:annotation,sourceMessage:messageId,version:expectedVersion+1});
         if(annotation.note!==undefined){
           const ruleId='transaction-note:'+annotation.transactionId,definition={action:'transaction_note_override',transactionId:annotation.transactionId,note:annotation.note,sourceMessage:messageId};
@@ -179,7 +179,7 @@ export class Ledger {
         const qs = (await tx.query('SELECT id FROM questions WHERE owner_id=$1 AND event_id=$2',[owner,eventId])).rows;
         const evidence=(await tx.query('SELECT evidence FROM events WHERE owner_id=$1 AND id=$2',[owner,eventId])).rows[0]?.evidence;
         if(evidence?.kind!=='classification_review')await tx.query("UPDATE questions SET state='answered',answer=$3 WHERE owner_id=$1 AND event_id=$2",[owner,eventId,content]);
-        for (const q of qs) await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running')",[owner,q.id]);
+        for (const q of qs) await tx.query("UPDATE jobs SET state='cancelled' WHERE owner_id=$1 AND question_id=$2 AND state IN ('queued','running') AND NOT (kind='event_call' AND state='running' AND payload ? 'connectedAt')",[owner,q.id]);
        }
       } else if (intent.type === 'propose_budget') {
         // Proposal requires owner reauthentication/confirmation before activation.
@@ -206,9 +206,9 @@ export class Ledger {
       if(intent.category!==undefined)await saveTransactionCategory(tx,{owner,intent,sourceMessage:messageId,version:expectedVersion+1});
       // A newly confirmed exclusion withdraws the associated payment review
       // immediately, before the next background bank reconciliation runs.
-      await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer']]);
+      await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['rent','credit_card_payment','car_payment','pass_through','internal_transfer','savings_transfer']]);
       await tx.query("UPDATE questions q SET state='suppressed' FROM events e WHERE q.owner_id=$1 AND e.owner_id=q.owner_id AND e.id=q.event_id AND e.status='resolved' AND e.evidence->>'kind'='payment_review' AND q.state IN ('open','deferred')",[owner]);
-      await tx.query("UPDATE jobs j SET state='cancelled' FROM questions q WHERE j.owner_id=$1 AND q.owner_id=j.owner_id AND q.id=j.question_id AND q.state<>'open' AND j.kind IN ('event_text','event_call') AND j.state IN ('queued','running')",[owner]);
+      await tx.query("UPDATE jobs j SET state='cancelled' FROM questions q WHERE j.owner_id=$1 AND q.owner_id=j.owner_id AND q.id=j.question_id AND q.state<>'open' AND j.kind IN ('event_text','event_call') AND j.state IN ('queued','running') AND NOT (j.kind='event_call' AND j.state='running' AND j.payload ? 'connectedAt')",[owner]);
       await tx.query("UPDATE outbox o SET state='cancelled' FROM questions q WHERE o.owner_id=$1 AND q.owner_id=o.owner_id AND q.id=o.payload->'alert'->>'questionId' AND q.state<>'open' AND o.state='queued'",[owner]);
       if(['save_cash_flow','delete_cash_flow','confirm_cash_flow_coverage','confirm_available_balance','confirm_cash_flow_basis'].includes(intent.type))await tx.query("INSERT INTO jobs(owner_id,id,key,kind,payload,due_at) VALUES($1,$2,$3,'cash_flow_reconcile',$4,now()) ON CONFLICT DO NOTHING",[owner,id(),'cash-flow-reconcile:'+messageId,{sourceMessage:messageId}]);
       await tx.query('UPDATE owners SET version=version+1 WHERE id=$1',[owner]);
