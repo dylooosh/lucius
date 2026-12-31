@@ -220,3 +220,21 @@ test('connected payment call survives the answer, disambiguates money forwarded,
   assert.equal((await db.query("SELECT state FROM jobs WHERE kind='event_call'")).rows[0].state,'done');
  }finally{await f.db.close();}
 });
+test('Pending payment can alert, rejects settled wording and carries confirmed notes to the posted bank ID',async()=>{
+ const f=await fixture([]);try{
+  const p={...payment('temp'),pending:true};
+  const sync=async(added,removed,nextCursor)=>f.ledger.sync('owner','item',{sync:async()=>({added,modified:[],removed,nextCursor,hasMore:false}),lastProviderUpdate:async()=>new Date().toISOString()},now);
+  const transactions=await sync([p],[],'one');
+  assert.deepEqual(await queuePaymentAlerts({...f,transactions,owner:'owner'}),{events:1,jobs:2});
+  const owner=(await f.db.query('SELECT * FROM owners')).rows[0];
+  const alertScope={eventId:'payment-review:temp',questionId:'alert:temp',transactionId:'temp'};
+  const plan=word=>planReply({...f,owner,alertScope,message:'Write the scoped alert',conversationPhase:'event_text',infer:async()=>({output:[{content:[{type:'output_text',text:JSON.stringify({bubbles:['Could you check the '+word+' {{alert.amount}} at {{alert.merchant}} on {{alert.date}}?'],intent_json:null,question_id:alertScope.questionId})}]}]})});
+  assert.match((await plan('pending')).reply,/pending/);
+  await assert.rejects(plan('posted'),/invalid_alert_question_binding/);
+  await f.ledger.applyIntent({owner:'owner',messageId:'source',providerKey:'source',content:'I expect to get paid back.',expectedVersion:Number(owner.version),channel:'text',intent:{type:'annotate_transaction',transactionId:'temp',purpose:'spending',note:'Reimbursement expected'}});
+  await sync([{...payment('final'),pendingId:'temp',amountCents:32000}],['temp'],'two');
+  assert.equal((await f.db.query("SELECT purpose FROM transaction_annotations WHERE transaction_id='final'")).rows[0].purpose,'spending');
+  assert.equal((await f.db.query("SELECT definition FROM rules WHERE id='transaction-note:final'")).rows[0].definition.note,'Reimbursement expected');
+  assert.equal((await f.db.query("SELECT count(*) FROM jobs WHERE state='queued'")).rows[0].count,0);
+ }finally{await f.db.close();}
+});

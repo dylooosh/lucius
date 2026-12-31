@@ -22,7 +22,7 @@ try{
   const {facts,transactions}=await buildFinancialContext({db,owner});
   const sourceFresh=facts.coverage.length>0&&facts.coverage.every(source=>source.initialized&&!source.error&&!source.stale);
   const queued=await queuePaymentAlerts({db,owner:owner.id,transactions,policy:config.alertPolicy,sourceFresh});
-  console.log(JSON.stringify({paymentAlertsQueued:queued,delayedSources:facts.coverage.filter(c=>c.stale||c.error||!c.initialized).length,heldPayments:transactions.filter(t=>!t.removed&&!t.pending&&!t.paymentSourceFresh&&t.amountCents>config.alertPolicy.textThresholdCents&&!t.knownAtBaseline).length}));
+  console.log(JSON.stringify({paymentAlertsQueued:queued,delayedSources:facts.coverage.filter(c=>c.stale||c.error||!c.initialized).length,heldPayments:transactions.filter(t=>!t.removed&&!t.paymentSourceFresh&&t.amountCents>config.alertPolicy.textThresholdCents&&!t.knownAtBaseline).length}));
   if(result.complete){
   const riskOwner=(await db.query('SELECT * FROM owners WHERE id=$1',[saved.ownerId])).rows[0];
   const risk=await buildFinancialContext({db,owner:riskOwner});

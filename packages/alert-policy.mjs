@@ -1,5 +1,6 @@
 const excluded=new Set(['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer']);
 function excludedPayment(tx,policy){
+ if(tx.classification?.source==='owner'&&tx.kind==='spending')return true;
  if(policy.excludedKinds.includes(tx.kind))return true;
  // A clearly categorized repayment can be excluded from purchase alerts while
  // its principal/interest accounting remains unresolved in the ledger.
@@ -34,7 +35,7 @@ export function paymentAlertCandidates(transactions,policy,{sourceFresh=false,no
  validateAlertPolicy(policy);
  if(!sourceFresh||!Number.isFinite(Date.parse(policy.activatedAt)))return [];
  const omit=new Set([...expectedIds,...acknowledgedIds]),quiet=alertQuietTime(now,policy);
- return transactions.filter(tx=>typeof tx.id==='string'&&!omit.has(tx.id)&&!tx.pending&&!tx.removed&&!tx.knownAtBaseline&&!excludedPayment(tx,policy)&&['spending','unclassified'].includes(tx.kind)&&Number.isSafeInteger(tx.amountCents)&&tx.amountCents>policy.textThresholdCents&&Number.isFinite(Date.parse(tx.firstSeen))&&Date.parse(tx.firstSeen)>=Date.parse(policy.activatedAt)).map(tx=>({key:'payment-review:'+tx.id,transactionId:tx.id,merchant:tx.merchant||null,date:tx.date,amountCents:tx.amountCents,classificationUnresolved:tx.kind==='unclassified',severity:'important',text:true,call:tx.amountCents>policy.callThresholdCents,dueAt:quiet.nextAllowedAt,heldForQuietHours:quiet.quiet}));
+ return transactions.filter(tx=>typeof tx.id==='string'&&!omit.has(tx.id)&&!tx.removed&&!tx.knownAtBaseline&&!excludedPayment(tx,policy)&&['spending','unclassified'].includes(tx.kind)&&Number.isSafeInteger(tx.amountCents)&&tx.amountCents>policy.textThresholdCents&&Number.isFinite(Date.parse(tx.firstSeen))&&Date.parse(tx.firstSeen)>=Date.parse(policy.activatedAt)).map(tx=>({key:'payment-review:'+tx.id,transactionId:tx.id,pending:!!tx.pending,merchant:tx.merchant||null,date:tx.date,amountCents:tx.amountCents,classificationUnresolved:tx.kind==='unclassified',severity:'important',text:true,call:tx.amountCents>policy.callThresholdCents,dueAt:quiet.nextAllowedAt,heldForQuietHours:quiet.quiet}));
 }
 export function recheckAlertAction({event,question,policy,currentTransaction,sourceFresh=false,expected=false,now=new Date().toISOString(),callsOptOut=false,callsToday,callCap,lastCallAt=null,callCooldownMs}){
  if(policy?.enabled!==true)return {allowed:false,reason:'alerts_disabled'};
@@ -43,7 +44,7 @@ export function recheckAlertAction({event,question,policy,currentTransaction,sou
  const tx=currentTransaction;
  if(tx&&tx.id!==event.evidence?.transactionId)return {allowed:false,reason:'wrong_transaction'};
  if(!sourceFresh||!tx)return {allowed:false,reason:'current_source_unavailable'};
- if(expected||excludedPayment(tx,policy)||tx.knownAtBaseline||!Number.isFinite(Date.parse(policy.activatedAt))||!Number.isFinite(Date.parse(tx.firstSeen))||Date.parse(tx.firstSeen)<Date.parse(policy.activatedAt)||tx.removed||tx.pending||!['spending','unclassified'].includes(tx.kind)||!Number.isSafeInteger(tx.amountCents)||tx.amountCents<=policy.textThresholdCents)return {allowed:false,reason:'payment_no_longer_eligible'};
+ if(expected||excludedPayment(tx,policy)||tx.knownAtBaseline||!Number.isFinite(Date.parse(policy.activatedAt))||!Number.isFinite(Date.parse(tx.firstSeen))||Date.parse(tx.firstSeen)<Date.parse(policy.activatedAt)||tx.removed||!['spending','unclassified'].includes(tx.kind)||!Number.isSafeInteger(tx.amountCents)||tx.amountCents<=policy.textThresholdCents)return {allowed:false,reason:'payment_no_longer_eligible'};
  const quiet=alertQuietTime(now,policy);
  if(quiet.quiet)return {allowed:false,reason:'quiet_hours',retryAt:quiet.nextAllowedAt};
  const capacity=Number.isSafeInteger(callsToday)&&callsToday>=0&&Number.isSafeInteger(callCap)&&callCap>0&&callsToday<callCap;

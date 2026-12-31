@@ -60,7 +60,7 @@ export async function repairAlert(draft,check){
    if(!['invalid_alert_question_binding','unreferenced_financial_amount','unknown_fact_reference','empty_reply','invalid_fact_reference'].includes(e.message))throw e;
    if(n===1){
     const t=check.currentTransaction,q=check.question;
-    if(!check.allowed||!t||q?.id!=='alert:'+t.id||q.state!=='open'||!q.text)throw e;
+    if(!check.allowed||!t||(q?.id!=='alert:'+t.id&&(!t.pendingId||q?.id!=='alert:'+t.pendingId))||q.state!=='open'||!q.text)throw e;
     return {bubbles:[readablePayment(q.text)],intent:null,repaired:'verified_question'};
    }
   }

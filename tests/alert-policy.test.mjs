@@ -6,8 +6,8 @@ test('Payment thresholds are strictly greater, and payment size alone never esta
  const result=paymentAlertCandidates([tx('equal-text',12000),tx('text',12001),tx('equal-call',26000),tx('call',26001)],policy,{sourceFresh:true,now:'2026-11-20T20:00Z'});
  assert.deepEqual(result.map(r=>[r.transactionId,r.call]),[['text',false],['equal-call',false],['call',true]]);assert.ok(result.every(r=>r.severity==='important'));
 });
-test('Baseline, pending, removed, expected, acknowledged and excluded payments do not create nuisance alerts',()=>{
- const ignored=[tx('baseline',50000,{knownAtBaseline:true}),tx('pending',50000,{pending:true}),tx('removed',50000,{removed:true}),tx('old',50000,{firstSeen:'2026-10-30T20:00Z'}),tx('expected',50000),tx('acked',50000),...policy.excludedKinds.map(kind=>tx(kind,50000,{kind}))];
+test('Baseline, removed, expected, acknowledged and excluded payments do not create nuisance alerts',()=>{
+ const ignored=[tx('baseline',50000,{knownAtBaseline:true}),tx('removed',50000,{removed:true}),tx('old',50000,{firstSeen:'2026-10-30T20:00Z'}),tx('expected',50000),tx('acked',50000),...policy.excludedKinds.map(kind=>tx(kind,50000,{kind}))];
  assert.deepEqual(paymentAlertCandidates(ignored,policy,{sourceFresh:true,expectedIds:['expected'],acknowledgedIds:['acked']}),[]);
  assert.deepEqual(paymentAlertCandidates([tx('new',50000)],policy,{sourceFresh:false}),[]);
  const unknown=paymentAlertCandidates([tx('unknown',50000,{kind:'unclassified'})],policy,{sourceFresh:true,now:'2026-11-20T20:00Z'});assert.equal(unknown[0].classificationUnresolved,true);

@@ -45,3 +45,13 @@ test('A shared project name alone cannot bind a yes to a hidden chat',async()=>{
   assert.equal((await db.query('SELECT * FROM codex_bridge.commands')).rows.length,0);
  }finally{await db.close();}
 });
+test('Production work and status use the designated chat without calling inference, and status never creates a task',async()=>{
+ const {db,send}=await fixture();try{
+  await db.exec("ALTER TABLE codex_bridge.routes ADD COLUMN primary_chat boolean DEFAULT false;UPDATE codex_bridge.routes SET project='Video',primary_chat=true,description='2026-11-20T18:00:00Z Update — Rendering the trailer';INSERT INTO codex_bridge.routes(code,project,title) VALUES('AAAABBBB','Video','Analyze thumbnails')");
+  const check={packet:()=>assert.fail('no inference needed')};
+  await send('Have Codex generate and upload my Video episode',null,check);
+  await send('What’s the latest on Video?',null,check);
+  assert.deepEqual((await db.query('SELECT code FROM codex_bridge.commands')).rows,[{code:'A1B2C3D4'}]);
+  assert.match((await db.query('select payload from outbox')).rows[0].payload.bubbles[0],/Rendering the trailer/);
+ }finally{await db.close();}
+});

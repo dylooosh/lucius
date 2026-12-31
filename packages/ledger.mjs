@@ -42,11 +42,26 @@ export class Ledger {
       if (current.cursor !== original.cursor) throw new Error('concurrent_sync_retry');
       const existing = (await tx.query('SELECT data FROM transactions WHERE owner_id=$1 AND item_id=$2',[owner,item])).rows.map(r=>r.data);
       const staged = reconcile(existing,delta,{baseline:!current.initialized, observedAt});
+      const linked=new Map(staged.map(t=>[t.id,t]));
       const old = new Map(existing.map(t=>[t.id,JSON.stringify(t)]));
       for (const row of staged) {
         if (old.get(row.id) === JSON.stringify(row)) continue;
         const saved = await tx.query(`INSERT INTO transactions(owner_id,item_id,id,data) VALUES($1,$2,$3,$4)
           ON CONFLICT(owner_id,item_id,id) DO UPDATE SET data=excluded.data,revision=transactions.revision+1 RETURNING revision`,[owner,item,row.id,row]);
+        const pending=linked.get(row.pendingId);
+        if(!row.pending&&!row.removed&&pending?.pending&&pending.supersededBy===row.id&&pending.accountId===row.accountId&&Math.sign(pending.amountCents)===Math.sign(row.amountCents)){
+          // Keep the owner's decision and original provenance, never overwrite a later edit.
+          await tx.query(`INSERT INTO transaction_annotations(owner_id,transaction_id,purpose,source_message,version)
+            SELECT owner_id,$3,purpose,source_message,version FROM transaction_annotations
+            WHERE owner_id=$1 AND transaction_id=$2 AND NOT EXISTS(SELECT FROM transaction_annotations WHERE owner_id=$1 AND transaction_id=$3)
+            ORDER BY version DESC LIMIT 1 ON CONFLICT DO NOTHING`,[owner,pending.id,row.id]);
+          const note=(await tx.query("SELECT version,definition FROM rules WHERE owner_id=$1 AND id=$2 AND revoked_at IS NULL",[owner,'transaction-note:'+pending.id])).rows[0];
+          if(note){
+            const args=[owner,'transaction-note:'+row.id,note.version,{...note.definition,transactionId:row.id},row.date];
+            const added=await tx.query('INSERT INTO rules(owner_id,id,version,definition,effective_date) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id',args);
+            if(added.rows.length)await tx.query('INSERT INTO rule_revisions(owner_id,rule_id,version,definition) VALUES($1,$2,$3,$4)',args.slice(0,4));
+          }
+        }
         await tx.query('INSERT INTO transaction_versions VALUES($1,$2,$3,$4,$5,$6)',[owner,item,row.id,saved.rows[0].revision,row,observedAt]);
       }
       await tx.query('UPDATE plaid_items SET cursor=$3, initialized=$6,ingested_at=$4,provider_updated_at=$5,error_class=NULL WHERE owner_id=$1 AND id=$2',[owner,item,cursor,observedAt,providerUpdatedAt,current.initialized||historicalReady]);
@@ -206,7 +221,7 @@ export class Ledger {
       if(intent.category!==undefined)await saveTransactionCategory(tx,{owner,intent,sourceMessage:messageId,version:expectedVersion+1});
       // A newly confirmed exclusion withdraws the associated payment review
       // immediately, before the next background bank reconciliation runs.
-      await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['rent','credit_card_payment','car_payment','pass_through','internal_transfer','savings_transfer']]);
+      await tx.query("UPDATE events e SET status='resolved' WHERE e.owner_id=$1 AND e.status='open' AND e.evidence->>'kind'='payment_review' AND (SELECT a.purpose FROM transaction_annotations a WHERE a.owner_id=e.owner_id AND a.transaction_id=e.evidence->>'transactionId' ORDER BY a.version DESC LIMIT 1)=ANY($2::text[])",[owner,['spending','rent','credit_card_payment','car_payment','pass_through','internal_transfer','savings_transfer']]);
       await tx.query("UPDATE questions q SET state='suppressed' FROM events e WHERE q.owner_id=$1 AND e.owner_id=q.owner_id AND e.id=q.event_id AND e.status='resolved' AND e.evidence->>'kind'='payment_review' AND q.state IN ('open','deferred')",[owner]);
       await tx.query("UPDATE jobs j SET state='cancelled' FROM questions q WHERE j.owner_id=$1 AND q.owner_id=j.owner_id AND q.id=j.question_id AND q.state<>'open' AND j.kind IN ('event_text','event_call') AND j.state IN ('queued','running') AND NOT (j.kind='event_call' AND j.state='running' AND j.payload ? 'connectedAt')",[owner]);
       await tx.query("UPDATE outbox o SET state='cancelled' FROM questions q WHERE o.owner_id=$1 AND q.owner_id=o.owner_id AND q.id=o.payload->'alert'->>'questionId' AND q.state<>'open' AND o.state='queued'",[owner]);

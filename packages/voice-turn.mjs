@@ -23,8 +23,8 @@ export function spokenContext({context:c,voiceSession:v,transactions,refs,questi
   return {data:{...base,committedChange:c.committedChange},refs:{},system:system+' '+(v.mayEndCall?'Give a brief goodbye.':v.phase==='after_commit'?'Acknowledge only the verified change.':'Ask to repeat what you missed without guessing.')};
  }
  if(v.phase!=='conversation')return;
- const debit=transactions.find(t=>v.transactionId&&t.id===v.transactionId&&!t.removed&&!t.pending);
- const credit=counterpart(debit,transactions);
+ const debit=transactions.find(t=>v.transactionId&&t.id===v.transactionId&&!t.removed);
+ const credit=debit?.pending?null:counterpart(debit,transactions);
  const ids=new Set([debit,credit].filter(Boolean).map(t=>t.id));
  const open=questions.filter(q=>v.questionIds?.includes(q.id)||ids.has(q.id.replace(/^(alert|purpose):/,'')));
  const fields=Object.fromEntries(Object.entries(refs).filter(([k])=>['budget','postedSubtotal','known.pending','remaining','calendar','includingPending.total'].includes(k)||k.startsWith('allocation.')||open.some(q=>k==='question.'+q.id)));

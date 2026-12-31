@@ -16,3 +16,19 @@ test('An overnight payment review has one shared question, durable deferred acti
   assert.equal((await db.query('SELECT count(*) FROM events')).rows[0].count,1);
  }finally{await db.close();}
 });
+test('Pending review keeps one event, one question and the same jobs through a bank-linked tip adjustment',async()=>{
+ const db=new PGlite();try{
+  await db.exec(await readFile(new URL('../migrations/001_core.sql',import.meta.url),'utf8'));await db.exec("INSERT INTO owners(id) VALUES('owner')");
+  const policy={enabled:true,textThresholdCents:10500,callThresholdCents:20500,thresholdComparison:'strictly_greater_than',quietHours:{timeZone:'America/Los_Angeles',startMinute:0,endMinute:420},quietHoursBypass:false,excludedKinds:['rent','credit_card_payment','car_payment','internal_transfer','savings_transfer'],activatedAt:'2026-11-01T00:00Z'};
+  const p={id:'p',accountId:'a',kind:'spending',amountCents:15428,date:'2026-11-20',firstSeen:'2026-11-20T18:00Z',pending:true,merchant:'Cafe'};
+  const queue=transactions=>queuePaymentAlerts({db,owner:'owner',transactions,policy,sourceFresh:true,now:p.firstSeen});
+  assert.deepEqual(await queue([p]),{events:1,jobs:1});
+  assert.match((await db.query('select text from questions')).rows[0].text,/pending/);
+  const posted=[{...p,removed:true,supersededBy:'f'},{...p,id:'f',pending:false,pendingId:'p',amountCents:17000}];
+  assert.deepEqual(await queue(posted),{events:0,jobs:0});
+  assert.equal((await db.query('select payload from jobs')).rows[0].payload.transactionId,'f');
+  assert.doesNotMatch((await db.query('select text from questions')).rows[0].text,/pending/);
+  await db.exec("update events set status='acknowledged';update questions set state='answered'");
+  assert.deepEqual(await queue(posted),{events:0,jobs:0});
+ }finally{await db.close();}
+});

@@ -51,7 +51,7 @@ export async function persistAlertText(db,{owner,job,plan,policy,transactions,fo
   if(!check.allowed)return {held:check.reason,retryAt:check.retryAt};
   if(plan.intent||!Array.isArray(plan.bubbles)||!plan.bubbles.length)throw Error('invalid_alert_plan');
   const alert={eventId:job.payload.eventId,questionId:job.question_id,...(job.payload.cashFlowAccountId?{cashFlowAccountId:job.payload.cashFlowAccountId,cashFlowRevision:cashFlowRevision(check.currentForecast)}:{transactionId:job.payload.transactionId,paymentRevision:paymentRevision(check.currentTransaction)})};
-  await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4) ON CONFLICT(owner_id,key) DO UPDATE SET payload=excluded.payload,state='queued' WHERE outbox.state='cancelled' AND excluded.payload->'alert' ? 'cashFlowAccountId' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(outbox.payload->'bubbleDelivery'->'parts','[]'::jsonb)) p WHERE p->>'state'='sent')",[owner.id,randomUUID(),'alert:text:'+job.payload.eventId,{bubbles:plan.bubbles,alert}]);
+  await tx.query("INSERT INTO outbox(owner_id,id,key,channel,payload) VALUES($1,$2,$3,'text',$4) ON CONFLICT(owner_id,key) DO UPDATE SET payload=excluded.payload,state='queued' WHERE outbox.state='cancelled' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(outbox.payload->'bubbleDelivery'->'parts','[]'::jsonb)) p WHERE p->>'state'='sent')",[owner.id,randomUUID(),'alert:text:'+job.payload.eventId,{bubbles:plan.bubbles,alert}]);
   await tx.query("UPDATE jobs SET state='done',lease_until=NULL WHERE owner_id=$1 AND id=$2 AND lease_token=$3 AND state='running'",[owner.id,job.id,job.lease_token]);
   return {saved:true};
  });
